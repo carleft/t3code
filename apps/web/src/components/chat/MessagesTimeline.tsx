@@ -24,6 +24,7 @@ import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { ChatCanvasTimelineContext } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
+import { ThreadWorkflowTimelineCard } from "./ThreadWorkflowTimelineCard";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
@@ -46,6 +47,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
+const EMPTY_WORKFLOW_ITEMS: ReadonlyArray<ThreadWorkflowTimelineItem> = [];
 const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds"] = [];
 
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
@@ -97,6 +99,7 @@ import type { ShortcutMatchContext } from "~/keybindings";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
+import type { ThreadWorkflowTimelineItem } from "@t3tools/client-runtime/workflows";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
@@ -108,6 +111,7 @@ import {
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
+  interleaveWorkflowTimelineRows,
   liveAnswerPreview,
   type MessagesTimelineRow,
   type TimelineLatestRun,
@@ -291,6 +295,11 @@ interface MessagesTimelineProps {
   footerStatus?: ReactNode;
 
   listRef: React.RefObject<LegendListRef | null>;
+  /** Milestone cards for workflow runs about this thread. Guest timelines leave this empty. */
+  workflowItems?: ReadonlyArray<ThreadWorkflowTimelineItem>;
+  /** The banner writes a row id here; the list scrolls that card into view. */
+  workflowCardLocatorRef?: { current: ((rowId: string) => void) | null };
+  onOpenWorkflowRun?: ((runId: string, title: string) => void) | null;
   timelineEntries: ReadonlyArray<TimelineEntry>;
   latestRun: TimelineLatestRun | null;
   /** The run the screen reader announcer follows; see announcedRun. */
@@ -425,6 +434,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingUser = null,
   awaitingRequestId = null,
   listRef,
+  workflowItems = EMPTY_WORKFLOW_ITEMS,
+  workflowCardLocatorRef,
+  onOpenWorkflowRun = null,
   timelineEntries,
   findOpen = false,
   findExpanded = false,
@@ -756,7 +768,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
   });
-  const rows = useStableRows(rawRows, listIdentityKey);
+  const timelineRows = interleaveWorkflowTimelineRows(rawRows, workflowItems);
+  const rows = useStableRows(timelineRows, listIdentityKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the workflow banner scrolls this virtual list to a card by id
+  useLayoutEffect(() => {
+    if (workflowCardLocatorRef === undefined) return;
+    workflowCardLocatorRef.current = (rowId: string) => {
+      const index = rows.findIndex((row) => row.id === rowId);
+      if (index < 0) return;
+      void listRef.current?.scrollToIndex({
+        index,
+        animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+        viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+      });
+    };
+    return () => {
+      workflowCardLocatorRef.current = null;
+    };
+  }, [rows, listRef, workflowCardLocatorRef]);
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(
@@ -1357,6 +1386,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     openPullRequest,
     onOpenToolDiff,
     onOpenThread,
+    onOpenWorkflowRun,
     renderHtmlRender,
     turnItemSource,
     workflowOpening,
@@ -1957,6 +1987,7 @@ function createTimelineKeyExtractor() {
 // LegendList estimates unmeasured rows from their type's average. Long messages of equal length
 // can differ in height by orders of magnitude, so each gets its own type to avoid nested-update loops.
 function getItemType(item: MessagesTimelineRow) {
+  if (item.kind === "workflow-card") return `workflow-card:${item.item.cardKind}`;
   if (item.kind !== "message") return item.kind;
   const lengthBucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
   return lengthBucket < 2
@@ -2052,6 +2083,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
+      {row.kind === "workflow-card" ? <ThreadWorkflowTimelineCard item={row.item} /> : null}
     </div>
   );
 });

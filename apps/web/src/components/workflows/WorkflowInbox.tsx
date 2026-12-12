@@ -62,6 +62,9 @@ import {
   WorkflowReferenceChip,
   WorkflowReferencePanel,
 } from "./WorkflowReferences";
+import { m } from "~/i18n/messages";
+import { readWorkflowAnswerFields, workflowAskFormFields } from "../chat/workflowLaunchPayload";
+import { WorkflowAskSchemaFields } from "./WorkflowAskForm";
 import WorkflowThreadPane from "./WorkflowThreadPane";
 import {
   RelativeLabel,
@@ -263,6 +266,9 @@ export function WorkflowInbox({
   const [pending, setPending] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [reasons, setReasons] = useAtom(workflowReasonsAtom(environmentId));
+  const [fieldDrafts, setFieldDrafts] = useState<
+    ReadonlyMap<string, Readonly<Record<string, string>>>
+  >(() => new Map());
   const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
     null,
   );
@@ -681,6 +687,15 @@ export function WorkflowInbox({
       reasonInput.current?.focus();
       return;
     }
+    const parsedFields = readWorkflowAnswerFields(
+      question.view.inputSchema,
+      fieldDrafts.get(question.key) ?? {},
+      m,
+    );
+    if (!parsedFields.ok) {
+      setErrors((current) => setIn(current, question.key, parsedFields.reason));
+      return;
+    }
     setArmed(null);
     const picksAtAnswer = picks.current;
     setErrors((current) => setIn(current, question.key, undefined));
@@ -692,6 +707,7 @@ export function WorkflowInbox({
         name: question.question.name,
         choice: choice.value,
         ...(reason === "" ? {} : { reason }),
+        ...(parsedFields.fields === undefined ? {} : { fields: parsedFields.fields }),
       },
     });
     setPending((current) => setIn(current, question.key, undefined));
@@ -704,6 +720,7 @@ export function WorkflowInbox({
     const listed = open.find((candidate) => candidate.key === question.key) ?? row;
     setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
     setReasons((current) => setIn(current, question.key, undefined));
+    setFieldDrafts((current) => setIn(current, question.key, undefined));
     // Needs you is worked through, so it moves on; All runs stays on the run, which goes on.
     if (!allRuns) advance(question.key, picksAtAnswer);
   };
@@ -1369,6 +1386,7 @@ export function WorkflowInbox({
               armed={armed?.key === ask.key ? armed.choice : null}
               canAnswer={canAnswer}
               reason={reasons.get(ask.key) ?? ""}
+              fields={fieldDrafts.get(ask.key) ?? {}}
               reasonRef={reasonInput}
               steps={detail.data?.steps ?? []}
               links={links ?? { inApp: [], external: [] }}
@@ -1381,6 +1399,12 @@ export function WorkflowInbox({
               onReason={(value) =>
                 setReasons((current) => setIn(current, ask.key, value === "" ? undefined : value))
               }
+              onFieldChange={(name, value) => {
+                setErrors((current) => setIn(current, ask.key, undefined));
+                setFieldDrafts((current) =>
+                  setIn(current, ask.key, { ...current.get(ask.key), [name]: value }),
+                );
+              }}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
               onOpenRun={(opener) => (runLayer ? closeRun() : openRunDetail(opener))}
@@ -1589,6 +1613,7 @@ function InboxPreview({
   armed,
   canAnswer,
   reason,
+  fields,
   reasonRef,
   steps,
   links,
@@ -1599,6 +1624,7 @@ function InboxPreview({
   narrow,
   onBack,
   onReason,
+  onFieldChange,
   onArm,
   onSubmit,
   onOpenRun,
@@ -1615,6 +1641,7 @@ function InboxPreview({
   readonly armed: string | null;
   readonly canAnswer: boolean;
   readonly reason: string;
+  readonly fields: Readonly<Record<string, string>>;
   readonly reasonRef: React.RefObject<HTMLTextAreaElement | null>;
   readonly steps: ReadonlyArray<WorkflowStep>;
   readonly links: WorkflowInboxLinks;
@@ -1627,6 +1654,7 @@ function InboxPreview({
   readonly narrow: boolean;
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
+  readonly onFieldChange: (name: string, value: string) => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
   readonly onOpenRun: (opener: HTMLButtonElement) => void;
@@ -1755,7 +1783,13 @@ function InboxPreview({
           </p>
         ) : (
           <>
-            <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
+            <WorkflowAskSchemaFields
+              schemaFields={workflowAskFormFields(view.inputSchema)}
+              values={fields}
+              disabled={locked}
+              onChange={onFieldChange}
+            />
+            <div className="mt-2 grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
               {view.choices.map((choice, index) => {
                 const isArmed = choice.value === armed;
                 const isPending = choice.value === pending;

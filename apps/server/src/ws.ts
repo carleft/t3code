@@ -165,6 +165,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import { mergeWorkflowAnswerValue } from "./workflows/workflow.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
@@ -3180,10 +3181,11 @@ export const layerWsRpc = (
               workflows.answer(
                 input.runId,
                 input.name,
-                {
+                mergeWorkflowAnswerValue({
                   choice: input.choice,
-                  ...(input.reason === undefined ? {} : { reason: input.reason }),
-                },
+                  reason: input.reason,
+                  fields: input.fields,
+                }),
                 answeredBy,
               ),
             ),

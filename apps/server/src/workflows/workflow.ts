@@ -509,6 +509,107 @@ interface WaitOptions<A, I> {
   readonly pool?: { readonly name: string; readonly size: number } | undefined;
 }
 
+/** Keys an answer and the server's stamp own: nothing sent beside them may say what these say. */
+const ANSWER_RESERVED_KEYS: ReadonlySet<string> = new Set([
+  "choice",
+  "reason",
+  "answeredBy",
+  "answeredBySession",
+  "answeredAt",
+]);
+
+/**
+ * The value a person's answer sends to a question's wait: what the wait asks for besides the
+ * choice and the reason, then the choice and the reason themselves. A field named as one the
+ * answer or the server's stamp already carries is dropped, so a client cannot say what only
+ * those may say.
+ */
+export const mergeWorkflowAnswerValue = (input: {
+  readonly choice: string;
+  readonly reason?: string | undefined;
+  readonly fields?: Readonly<Record<string, Schema.Json>> | undefined;
+}): Schema.JsonObject => ({
+  ...Object.fromEntries(
+    Object.entries(input.fields ?? {}).filter(([key]) => !ANSWER_RESERVED_KEYS.has(key)),
+  ),
+  choice: input.choice,
+  ...(input.reason === undefined ? {} : { reason: input.reason }),
+});
+
+const isJsonObject = (value: unknown): value is Readonly<Record<string, Schema.Json>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** One object shape a wait's JSON Schema allows, and the names it says an answer must carry. */
+interface AnswerShape {
+  readonly properties: Readonly<Record<string, Schema.Json>>;
+  readonly required: unknown;
+}
+
+/** The object shapes a wait's JSON Schema allows, whether it names one or a union of them. */
+const objectVariants = (schema: unknown): ReadonlyArray<AnswerShape> => {
+  if (!isJsonObject(schema)) return [];
+  const union = Array.isArray(schema.anyOf)
+    ? schema.anyOf
+    : Array.isArray(schema.oneOf)
+      ? schema.oneOf
+      : [schema];
+  return union.flatMap((variant) =>
+    isJsonObject(variant) && isJsonObject(variant.properties)
+      ? [{ properties: variant.properties, required: variant.required }]
+      : [],
+  );
+};
+
+const requiredNames = (required: unknown): ReadonlySet<string> =>
+  new Set(
+    Array.isArray(required)
+      ? required.filter((name): name is string => typeof name === "string")
+      : [],
+  );
+
+/**
+ * What a question's wait takes besides the choice, the reason and the server's stamp, as JSON
+ * Schema, or undefined when it takes nothing else. A plain `ask` takes nothing else, so its
+ * questions carry no schema and every list of them stays as small as it was.
+ */
+export const questionInputSchema = (schemaJson: string): Schema.Json | undefined => {
+  const schema = WorkflowStore.jsonValue(schemaJson);
+  const variants = objectVariants(schema);
+  if (variants.length === 0) return undefined;
+  const names = [
+    ...new Set(
+      variants
+        .flatMap((variant) => Object.keys(variant.properties))
+        .filter((name) => !ANSWER_RESERVED_KEYS.has(name)),
+    ),
+  ];
+  if (names.length === 0) return undefined;
+  const properties: Record<string, Schema.Json> = {};
+  for (const name of names) {
+    for (const variant of variants) {
+      const property = variant.properties[name];
+      if (property !== undefined) {
+        properties[name] = property;
+        break;
+      }
+    }
+  }
+  // A field every shape of the answer takes is one the person must fill in.
+  const required = names.filter((name) =>
+    variants.every((variant) => requiredNames(variant.required).has(name)),
+  );
+  // `jsonSchemaOf` always writes `$defs`, so an empty one is no definitions to carry.
+  const definitions = isJsonObject(schema) && isJsonObject(schema.$defs) ? schema.$defs : undefined;
+  return {
+    type: "object",
+    properties,
+    ...(required.length === 0 ? {} : { required }),
+    ...(definitions === undefined || Object.keys(definitions).length === 0
+      ? {}
+      : { $defs: definitions }),
+  };
+};
+
 /**
  * A signal's value as a question's wait receives it: with who sent it and when, as the server saw
  * them. What the value itself says of those is the sender's word and is dropped. Undefined for a

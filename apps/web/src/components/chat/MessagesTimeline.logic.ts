@@ -10,6 +10,7 @@ import {
   worktreeSetupSettledTurn,
 } from "@t3tools/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import type { ThreadWorkflowTimelineItem } from "@t3tools/client-runtime/workflows";
 import {
   isLiveSubagentTurnItem,
   createSubagentWakeMatcher,
@@ -730,6 +731,12 @@ type MessagesTimelineRowContent =
       itemId: TurnItemId;
       revision: string;
       mcpApp: McpAppReference;
+    }
+  | {
+      kind: "workflow-card";
+      id: string;
+      createdAt: string;
+      item: ThreadWorkflowTimelineItem;
     };
 
 export interface StableMessagesTimelineRowsState {
@@ -3249,7 +3256,126 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.continuesSteer === bm.continuesSteer
       );
     }
+
+    case "workflow-card": {
+      const bw = b as typeof a;
+      return (
+        a.createdAt === bw.createdAt &&
+        a.historyEndOrdinal === bw.historyEndOrdinal &&
+        a.item === bw.item
+      );
+    }
   }
+}
+
+const WORK_LOG_CLUSTER_KINDS = new Set<MessagesTimelineRow["kind"]>([
+  "work-toggle",
+  "work",
+  "work-live",
+  "thinking",
+  "viewed-images",
+]);
+
+function workflowClusterEnd(rows: ReadonlyArray<MessagesTimelineRow>, start: number): number {
+  const row = rows[start];
+  if (row === undefined) return start;
+  let end = start + 1;
+  if (WORK_LOG_CLUSTER_KINDS.has(row.kind)) {
+    while (end < rows.length && WORK_LOG_CLUSTER_KINDS.has(rows[end]!.kind)) end += 1;
+    return end;
+  }
+  if (row.kind === "message") {
+    const messageId = row.message.id;
+    while (end < rows.length) {
+      const next = rows[end];
+      if (next === undefined) break;
+      if (next.kind === "assistant-meta") {
+        if (next.message.id === messageId) end += 1;
+        break;
+      }
+      if (WORK_LOG_CLUSTER_KINDS.has(next.kind)) {
+        end += 1;
+        continue;
+      }
+      break;
+    }
+    return end;
+  }
+  if ((row.kind === "turn-fold" || row.kind === "attempt-fold") && row.expanded) {
+    while (end < rows.length && WORK_LOG_CLUSTER_KINDS.has(rows[end]!.kind)) end += 1;
+  }
+  return end;
+}
+
+/**
+ * Places workflow cards on the boundaries between turns. A work log, a message and its footer,
+ * and an opened fold stay in one piece. A working or thinking row with no time stays at the end.
+ * Each card keeps the ordinal of the row before it, so a history gap still lands on the chat row.
+ */
+export function interleaveWorkflowTimelineRows(
+  chatRows: ReadonlyArray<MessagesTimelineRow>,
+  items: ReadonlyArray<ThreadWorkflowTimelineItem>,
+): MessagesTimelineRow[] {
+  if (items.length === 0) return chatRows as MessagesTimelineRow[];
+  let tailStart = chatRows.length;
+  while (tailStart > 0) {
+    const row = chatRows[tailStart - 1];
+    if (
+      row !== undefined &&
+      row.createdAt === null &&
+      (row.kind === "working" || row.kind === "thinking")
+    ) {
+      tailStart -= 1;
+      continue;
+    }
+    break;
+  }
+  const body = chatRows.slice(0, tailStart);
+  const tail = chatRows.slice(tailStart);
+  const sorted = items.slice().sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const result: MessagesTimelineRow[] = [];
+  let itemIndex = 0;
+  let previous: MessagesTimelineRow | undefined;
+  const pushItem = (item: ThreadWorkflowTimelineItem) => {
+    const row: MessagesTimelineRow = {
+      kind: "workflow-card",
+      id: item.id,
+      createdAt: item.createdAt,
+      item,
+      ...(previous === undefined
+        ? {}
+        : { historyEndOrdinal: timelineRowHistoryEndOrdinal(previous) }),
+    };
+    result.push(row);
+    previous = row;
+  };
+  for (let index = 0; index < body.length;) {
+    const end = workflowClusterEnd(body, index);
+    const clusterAt = body[index]?.createdAt ?? null;
+    while (itemIndex < sorted.length) {
+      const item = sorted[itemIndex];
+      if (item === undefined || clusterAt === null || item.createdAt >= clusterAt) break;
+      pushItem(item);
+      itemIndex += 1;
+    }
+    for (let cursor = index; cursor < end; cursor += 1) {
+      const row = body[cursor];
+      if (row === undefined) continue;
+      result.push(row);
+      previous = row;
+    }
+    index = end;
+  }
+  while (itemIndex < sorted.length) {
+    const item = sorted[itemIndex];
+    if (item !== undefined) pushItem(item);
+    itemIndex += 1;
+  }
+  for (const row of tail) {
+    result.push(row);
+    previous = row;
+  }
+  return result;
 }
 
 export function handoffRunsSignature(runs: ReadonlyArray<HandoffTimelineRun>): string {

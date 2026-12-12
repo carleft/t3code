@@ -44,7 +44,12 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import type { ThreadNowItem } from "./ThreadNow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { endedStatusWord, type ThreadWorkflowNotice } from "./threadWorkflowBanners";
+import { threadWorkflowAskCardId } from "@t3tools/client-runtime/workflows";
+import {
+  endedStatusWord,
+  threadWorkflowBannerNotices,
+  type ThreadWorkflowNotice,
+} from "./threadWorkflowBanners";
 
 export function extensionStatusBannerItem(
   statuses: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>,
@@ -406,22 +411,24 @@ export function threadWorkflowBannerItems(
   input: {
     readonly notices: ReadonlyArray<ThreadWorkflowNotice>;
     readonly onOpenRun: (runId: string, title: string) => void;
-    readonly onAnswer: (input: {
-      readonly runId: string;
-      readonly name: string;
-      readonly choice: string;
-    }) => void;
     readonly onResume: (runId: string) => void;
     readonly onDismiss: (runId: string) => void;
+    /** Scrolls the thread to the card with this id. */
+    readonly onLocate?: (rowId: string) => void;
+    /** The newest card of the run this banner is about. */
+    readonly latestCardId?: string | null;
+    /** Ended runs already have a card in the thread, so the banner leaves them out. */
+    readonly cardsInTimeline?: boolean;
   },
   resolve: MessageResolver = m,
 ): ReadonlyArray<ComposerBannerStackItem> {
-  const [first] = input.notices;
+  const notices = threadWorkflowBannerNotices(input.notices, input.cardsInTimeline === true);
+  const [first] = notices;
   if (!first) return [];
-  const others = input.notices.length - 1;
+  const others = notices.length - 1;
   const open = (
     <InlineButton onClick={() => input.onOpenRun(first.run.runId, first.run.title)}>
-      <T>Open workflow</T>
+      <T context="opens the workflow run in the side panel">Open panel</T>
     </InlineButton>
   );
   const count =
@@ -448,32 +455,18 @@ export function threadWorkflowBannerItems(
         description: first.run.title,
         actions: (
           <>
-            {first.quickChoices.length > 0 ? (
-              first.quickChoices.map((choice) => (
-                <Button
-                  key={choice}
-                  size="xs"
-                  variant="ghost"
-                  onClick={() =>
-                    input.onAnswer({
-                      runId: first.run.runId,
-                      name: first.question.name,
-                      choice,
-                    })
-                  }
-                >
-                  {choice}
-                </Button>
-              ))
-            ) : (
+            {input.onLocate === undefined ? null : (
               <Button
                 size="xs"
                 variant="ghost"
-                onClick={() => input.onOpenRun(first.run.runId, first.run.title)}
+                onClick={() =>
+                  input.onLocate?.(threadWorkflowAskCardId(first.run.runId, first.question.name))
+                }
               >
-                <T>Review</T>
+                <T context="scrolls the thread to the workflow approval card">Go to approval</T>
               </Button>
             )}
+            {open}
             {count}
           </>
         ),
@@ -533,6 +526,15 @@ export function threadWorkflowBannerItems(
             }),
         actions: (
           <>
+            {input.onLocate === undefined || input.latestCardId == null ? null : (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => input.onLocate?.(input.latestCardId ?? "")}
+              >
+                <T context="scrolls the thread to the latest workflow card">Go to latest</T>
+              </Button>
+            )}
             {open}
             {count}
           </>

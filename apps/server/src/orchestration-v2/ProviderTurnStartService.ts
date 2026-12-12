@@ -81,6 +81,7 @@ import {
 import {
   deliverContextHandoffs,
   isSlashCommandMessage,
+  quoteSlashCommands,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
@@ -107,6 +108,7 @@ import {
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
 } from "./RestartBackgroundNote.ts";
+import * as ThreadWorkflowContextService from "../workflows/ThreadWorkflowContextService.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -478,6 +480,10 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    // Read, not required: a server whose database holds no workflow tables still starts turns.
+    const threadWorkflowContext = yield* Effect.serviceOption(
+      ThreadWorkflowContextService.ThreadWorkflowContext,
+    );
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -2734,13 +2740,33 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
+      // What the durable workflow runs about this thread are doing, read once for this turn. A
+      // failed read leaves the turn without it: the person's message is what the turn is for.
+      // A compaction or a provider command would take the snapshot as part of its own work, and a
+      // native resume has no message to answer it with.
+      const workflowContextForTurn =
+        slashCommand ||
+        isCompactionCommandMessage(providerMessage) ||
+        (manualResume && unsentResumeMessage === undefined)
+          ? ""
+          : yield* Option.isNone(threadWorkflowContext)
+              ? Effect.succeed("")
+              : threadWorkflowContext.value.buildForThread(projection.thread.id).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Could not read this thread's workflow context", {
+                      threadId: projection.thread.id,
+                      cause,
+                    }).pipe(Effect.as("")),
+                  ),
+                );
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
         retryHandoff.attachments.length > 0 ||
         sideChatHandoff !== undefined ||
         restartNote !== "" ||
-        noteContinuation;
+        noteContinuation ||
+        workflowContextForTurn !== "";
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
         manualResume &&
@@ -3026,6 +3052,14 @@ export const layer: Layer.Layer<
           const context = [delivery.context, sideChatContext, restartNote]
             .filter((part) => part !== "")
             .join("\n\n");
+          // A native resume carries no message for the snapshot to belong to.
+          const workflowContext =
+            compact || slashCommand || turnInput.resume || workflowContextForTurn === ""
+              ? ""
+              : quoteSlashCommands(workflowContextForTurn);
+          const inlineContext = [context, workflowContext]
+            .filter((part) => part !== "")
+            .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
@@ -3038,11 +3072,11 @@ export const layer: Layer.Layer<
                     !turnInput.message.attachments.some((current) => current.id === missed.id),
                 );
           // Like pending history, pending images need a prompt; native resume carries none.
-          const prompted = context !== "" || missedAttachments.length > 0;
+          const prompted = inlineContext !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+          const text = slashCommand ? userText : withInlineContext(inlineContext, requestText);
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??

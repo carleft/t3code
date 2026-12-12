@@ -459,6 +459,7 @@ import {
   extensionStatusBannerItem,
   threadWorkflowBannerItems,
 } from "./chat/ThreadActivityBanners";
+import { latestThreadWorkflowCardId } from "./chat/threadWorkflowBanners";
 import { useThreadWorkflowRuns } from "./chat/useThreadWorkflowRuns";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -946,6 +947,10 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
   ] = useState<Record<string, boolean>>({});
   const legendListRef = useRef<LegendListRef | null>(null);
+  const locateWorkflowCardRef = useRef<((rowId: string) => void) | null>(null);
+  const locateWorkflowCard = useStableCallback((rowId: string) => {
+    locateWorkflowCardRef.current?.(rowId);
+  });
   const conversationArea = workspaceAreaProps("conversation", 1, gt`Conversation`);
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const [composerTimelineInset, setComposerTimelineInset] = useState(0);
@@ -1973,9 +1978,25 @@ export default function ChatView(props: ChatViewProps) {
   const [dockedDraftHeroThreadKey, setDockedDraftHeroThreadKey] = useState<string | null>(null);
   const draftHeroDockRequested =
     activeThreadKey !== null && dockedDraftHeroThreadKey === activeThreadKey;
+  const openWorkflowRunInPanel = useStableCallback((runId: string, title: string) => {
+    if (!activeThreadRef) return;
+    useRightPanelStore
+      .getState()
+      .openWorkflowRun(
+        activeThreadRef,
+        { environmentId: activeThreadRef.environmentId, runId, title },
+        { placement: "alongside" },
+      );
+  });
+  const threadWorkflows = useThreadWorkflowRuns({
+    environmentId,
+    // A draft thread starts runs under its own id, before any provider turn makes it a server thread.
+    threadId,
+    onOpenRun: openWorkflowRunInPanel,
+  });
   const isDraftHeroState = resolveDraftHeroState({
     isLocalDraftThread,
-    hasTimelineEntries: draftTimelineEntries.length > 0,
+    hasTimelineEntries: draftTimelineEntries.length > 0 || threadWorkflows.items.length > 0,
     isWorking,
     draftHeroDockRequested,
     backgroundSubmissionPending,
@@ -3097,44 +3118,20 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const answerWorkflowQuestion = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
-    label: "workflow answer",
-    reportFailure: false,
-  });
   const resumeWorkflowRun = useAtomCommand(serverEnvironment.resumeWorkflowRun, {
     label: "workflow resume",
     reportFailure: false,
   });
-  const openWorkflowRunInPanel = useStableCallback((runId: string, title: string) => {
-    if (!activeThreadRef) return;
-    useRightPanelStore
-      .getState()
-      .openWorkflowRun(
-        activeThreadRef,
-        { environmentId: activeThreadRef.environmentId, runId, title },
-        { placement: "alongside" },
-      );
-  });
-  const threadWorkflows = useThreadWorkflowRuns({
-    environmentId,
-    // A draft thread starts runs under its own id, before any provider turn makes it a server thread.
-    threadId,
-    onOpenRun: openWorkflowRunInPanel,
-  });
+  const leadingWorkflowRunId = threadWorkflows.notices[0]?.run.runId ?? null;
   const threadWorkflowBannerItemList = threadWorkflowBannerItems({
     notices: threadWorkflows.notices,
     onOpenRun: openWorkflowRunInPanel,
-    onAnswer: (answer) => {
-      void answerWorkflowQuestion({ environmentId, input: answer }).then((result) => {
-        if (result._tag === "Failure") {
-          setThreadError(
-            threadId,
-            thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
-              gt`Could not answer the workflow.`,
-          );
-        }
-      });
-    },
+    onLocate: locateWorkflowCard,
+    latestCardId:
+      leadingWorkflowRunId === null
+        ? null
+        : latestThreadWorkflowCardId(threadWorkflows.items, leadingWorkflowRunId),
+    cardsInTimeline: true,
     onResume: (runId) => {
       void resumeWorkflowRun({ environmentId, input: { runId } }).then((result) => {
         if (result._tag === "Failure") {
@@ -4189,7 +4186,11 @@ export default function ChatView(props: ChatViewProps) {
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
+                {threadWorkflows.detailsBridge}
                 <ThreadTimeline
+                  workflowItems={threadWorkflows.items}
+                  workflowCardLocatorRef={locateWorkflowCardRef}
+                  onOpenWorkflowRun={openWorkflowRunInPanel}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}

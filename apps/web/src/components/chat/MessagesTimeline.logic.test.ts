@@ -29,6 +29,7 @@ import { MessageId, RunId } from "@t3tools/contracts";
 import {
   computeStableMessagesTimelineRows,
   deriveMessagesTimelineRows,
+  interleaveWorkflowTimelineRows,
   liveAnswerPreview,
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
@@ -3950,4 +3951,70 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
       expect(legacyCollapsed.some((row) => row.kind === "turn-fold")).toBe(false);
     },
   );
+});
+
+describe("interleaveWorkflowTimelineRows", () => {
+  const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const chat = (
+    kind: MessagesTimelineRow["kind"],
+    id: string,
+    createdAt: string | null,
+    extra: Record<string, unknown> = {},
+  ): MessagesTimelineRow => ({ kind, id, createdAt, ...extra }) as MessagesTimelineRow;
+  const card = (id: string, second: number) =>
+    ({
+      cardKind: "run-started",
+      id,
+      createdAt: at(second),
+      run: { runId: "r", title: "Run" },
+    }) as never;
+
+  it("inserts a card between turns and keeps a work log, a message footer and an opened fold together", () => {
+    const rows = [
+      chat("message", "user", at(10), { message: { id: "user", role: "user" } }),
+      chat("work-toggle", "toggle", at(20)),
+      chat("work", "work", at(21)),
+      chat("viewed-images", "images", at(22)),
+      chat("message", "assistant", at(30), {
+        message: { id: "assistant", role: "assistant" },
+      }),
+      chat("assistant-meta", "meta", at(31), { message: { id: "assistant" } }),
+      chat("turn-fold", "fold", at(40), { expanded: true, historyEndOrdinal: 8 }),
+      chat("work-toggle", "fold-work", at(41)),
+      chat("message", "later", at(50), { message: { id: "later", role: "user" } }),
+      chat("working", "working", null),
+    ];
+    const ids = interleaveWorkflowTimelineRows(rows, [
+      card("wf:mid-work", 21),
+      card("wf:in-turn", 35),
+      card("wf:in-fold", 40),
+      card("wf:after", 60),
+    ]).map((row) => row.id);
+    expect(ids).toEqual([
+      "user",
+      "toggle",
+      "work",
+      "images",
+      "wf:mid-work",
+      "assistant",
+      "meta",
+      "wf:in-turn",
+      "fold",
+      "fold-work",
+      "wf:in-fold",
+      "later",
+      "wf:after",
+      "working",
+    ]);
+    const placed = interleaveWorkflowTimelineRows(
+      [chat("turn-fold", "fold", at(10), { expanded: false, historyEndOrdinal: 8 })],
+      [card("wf:after-fold", 20)],
+    );
+    expect(placed.find((row) => row.id === "wf:after-fold")?.historyEndOrdinal).toBe(8);
+  });
+
+  it("shows workflow cards when the thread has no messages yet", () => {
+    const rows = interleaveWorkflowTimelineRows([], [card("wf:start", 1)]);
+    expect(rows.map((row) => row.kind)).toEqual(["workflow-card"]);
+  });
 });

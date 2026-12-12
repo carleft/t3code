@@ -1,7 +1,12 @@
-import { mergeThreadWorkflowRuns } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  mergeThreadWorkflowRuns,
+  projectThreadWorkflowTimeline,
+  threadWorkflowDetailRunIds,
+  type ThreadWorkflowTimelineItem,
+} from "@t3tools/client-runtime/workflows";
+import type { EnvironmentId, ThreadId, WorkflowRunDetail } from "@t3tools/contracts";
 import { msg } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { createElement, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
@@ -34,6 +39,11 @@ export function useThreadWorkflowRuns(input: {
   readonly dismiss: (runId: string) => void;
   /** Marks a run started from this composer, so it stays in view even when skipped. */
   readonly markStarted: (runId: string) => void;
+  readonly runs: ReturnType<typeof mergeThreadWorkflowRuns>["runs"];
+  readonly questions: ReturnType<typeof mergeThreadWorkflowRuns>["questions"];
+  readonly items: ReadonlyArray<ThreadWorkflowTimelineItem>;
+  /** Mount this beside the timeline. Each run subscribes on its own, so the hook count stays fixed. */
+  readonly detailsBridge: ReactNode;
 } {
   const { environmentId, threadId, onOpenRun } = input;
   const workflowEnvironmentIds = useWorkflowEnvironmentIds();
@@ -52,6 +62,23 @@ export function useThreadWorkflowRuns(input: {
     threadId === null
       ? EMPTY_MERGED
       : mergeThreadWorkflowRuns(liveData ?? undefined, aboutData ?? undefined, threadId);
+  const [detailsByRunId, setDetailsByRunId] = useState<ReadonlyMap<string, WorkflowRunDetail>>(
+    () => new Map(),
+  );
+  const onDetail = useStableCallback((runId: string, detail: WorkflowRunDetail | null) => {
+    setDetailsByRunId((current) => {
+      if (detail === null) {
+        if (!current.has(runId)) return current;
+        const next = new Map(current);
+        next.delete(runId);
+        return next;
+      }
+      if (current.get(runId) === detail) return current;
+      const next = new Map(current);
+      next.set(runId, detail);
+      return next;
+    });
+  });
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const [started, setStarted] = useState<ReadonlySet<string>>(() => new Set());
   const dismiss = useStableCallback((runId: string) =>
@@ -127,6 +154,13 @@ export function useThreadWorkflowRuns(input: {
     liveData,
     aboutData,
   ]);
+  const detailRunIds = enabled ? threadWorkflowDetailRunIds(merged.runs, started) : [];
+  const items = projectThreadWorkflowTimeline({
+    runs: merged.runs,
+    questions: merged.questions,
+    detailsByRunId,
+    startedRunIds: started,
+  });
   return {
     notices: threadWorkflowNotices({
       runs: merged.runs,
@@ -136,5 +170,58 @@ export function useThreadWorkflowRuns(input: {
     }),
     dismiss,
     markStarted,
+    runs: merged.runs,
+    questions: merged.questions,
+    items,
+    detailsBridge: createElement(ThreadWorkflowRunDetailsBridge, {
+      environmentId,
+      runIds: detailRunIds,
+      onDetail,
+    }),
   };
+}
+
+function ThreadWorkflowRunDetailsBridge({
+  environmentId,
+  runIds,
+  onDetail,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly runIds: ReadonlyArray<string>;
+  readonly onDetail: (runId: string, detail: WorkflowRunDetail | null) => void;
+}) {
+  return createElement(
+    Fragment,
+    null,
+    runIds.map((runId) =>
+      createElement(ThreadWorkflowRunDetailSlot, {
+        key: runId,
+        environmentId,
+        runId,
+        onDetail,
+      }),
+    ),
+  );
+}
+
+function ThreadWorkflowRunDetailSlot({
+  environmentId,
+  runId,
+  onDetail,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly runId: string;
+  readonly onDetail: (runId: string, detail: WorkflowRunDetail | null) => void;
+}) {
+  const detail = useEnvironmentQuery(
+    serverEnvironment.workflowRun({ environmentId, input: { runId } }),
+  );
+  const report = useStableCallback(onDetail);
+  const data = detail.data;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports this run's detail into the timeline projection
+  useEffect(() => {
+    report(runId, data);
+    return () => report(runId, null);
+  }, [runId, data, report]);
+  return null;
 }

@@ -109,6 +109,11 @@ export const WorkflowQuestion = Schema.Struct({
   request: Schema.Json,
   /** The kind of question its workflow declared for it. Absent for a question asked without one. */
   kind: Schema.optional(Schema.String),
+  /**
+   * What the wait takes besides the choice, the reason and the server's own stamp, as JSON
+   * Schema. Absent for a question whose only fields are those, and on a server older than this.
+   */
+  inputSchema: Schema.optional(Schema.Json),
   askedAt: Schema.String,
   /** The run's latest agent thread, for talking it through before answering. */
   thread: Schema.NullOr(
@@ -376,6 +381,11 @@ export const WorkflowAnswerInput = Schema.Struct({
   name: Schema.String,
   choice: Schema.String,
   reason: Schema.optional(Schema.String),
+  /**
+   * What else the wait asks for, by field name. Keys the answer or the server already carries
+   * are dropped, so these never say what only the answer and the server may say.
+   */
+  fields: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
 });
 
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });

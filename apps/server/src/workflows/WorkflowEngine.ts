@@ -54,6 +54,7 @@ import {
   engineWorkflow,
   jsonSchemaOf,
   layerDefinition,
+  questionInputSchema,
   text,
   wakeOf,
   type Woke,
@@ -1032,11 +1033,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         request !== null && typeof request === "object" && !Array.isArray(request)
           ? (request as { readonly kind?: unknown }).kind
           : undefined;
+      const inputSchema = questionInputSchema(wait.schema_json);
       return {
         runId: wait.run_id,
         name: wait.name,
         request,
         ...(typeof kind === "string" ? { kind } : {}),
+        ...(inputSchema === undefined ? {} : { inputSchema }),
         askedAt: wait.opened_at,
         thread: threads.get(wait.run_id) ?? null,
       };

@@ -2,6 +2,8 @@ import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  latestThreadWorkflowCardId,
+  threadWorkflowBannerNotices,
   threadWorkflowNotices,
   threadWorkflowSeen,
   threadWorkflowTransitions,
@@ -175,5 +177,47 @@ describe("threadWorkflowTransitions", () => {
         questions: [],
       }),
     ).toEqual([]);
+  });
+});
+
+describe("threadWorkflowBannerNotices", () => {
+  it("drops an ended run once the thread shows that run as a card", () => {
+    const notices = threadWorkflowNotices({
+      runs: [run({ runId: "ended", status: "completed" }), run({ runId: "working" })],
+      questions: [],
+      startedRunIds: new Set(),
+      dismissedRunIds: new Set(),
+    });
+    expect(threadWorkflowBannerNotices(notices, false).map((notice) => notice.kind)).toEqual([
+      "active",
+      "ended",
+    ]);
+    expect(threadWorkflowBannerNotices(notices, true).map((notice) => notice.kind)).toEqual([
+      "active",
+    ]);
+    expect(
+      threadWorkflowBannerNotices(
+        threadWorkflowNotices({
+          runs: [run({ runId: "ended", status: "completed" })],
+          questions: [],
+          startedRunIds: new Set(),
+          dismissedRunIds: new Set(),
+        }),
+        true,
+      ),
+    ).toEqual([]);
+  });
+
+  it("finds the newest card of one run", () => {
+    expect(
+      latestThreadWorkflowCardId(
+        [
+          { id: "wf:a:start", run: { runId: "a" } },
+          { id: "wf:b:start", run: { runId: "b" } },
+          { id: "wf:a:ended", run: { runId: "a" } },
+        ],
+        "a",
+      ),
+    ).toBe("wf:a:ended");
   });
 });

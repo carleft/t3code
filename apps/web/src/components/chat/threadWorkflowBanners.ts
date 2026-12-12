@@ -182,6 +182,30 @@ export function threadWorkflowSeen(input: {
   return seen;
 }
 
+/** The newest card of one run, so a banner can scroll the thread to it. */
+export function latestThreadWorkflowCardId(
+  items: ReadonlyArray<{ readonly id: string; readonly run: { readonly runId: string } }>,
+  runId: string,
+): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item !== undefined && item.run.runId === runId) return item.id;
+  }
+  return null;
+}
+
+/**
+ * Notices the banner still shows once the thread draws the same runs as cards. An ended run
+ * is already the card at the end of the timeline, so the banner does not repeat it.
+ */
+export function threadWorkflowBannerNotices(
+  notices: ReadonlyArray<ThreadWorkflowNotice>,
+  cardsInTimeline: boolean,
+): ReadonlyArray<ThreadWorkflowNotice> {
+  if (!cardsInTimeline) return notices;
+  return notices.filter((notice) => notice.kind !== "ended");
+}
+
 /** The word a toast uses for how a run ended. */
 export function endedStatusWord(status: string | null, resolve: MessageResolver = m): string {
   if (status === "completed") return resolve(msg("finished"));

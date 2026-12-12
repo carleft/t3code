@@ -26,6 +26,7 @@ import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
 import {
   type InRun,
   invoke,
+  mergeWorkflowAnswerValue,
   skip,
   sleep,
   step,
@@ -34,6 +35,7 @@ import {
   tags,
   title,
   wait,
+  waitAs,
   within,
   workflow,
   type WorkflowDefinition,
@@ -865,6 +867,29 @@ const sorted = [
   ),
 ];
 
+/** What the "fields" question takes: a note beside the choice and the reason. */
+const FieldAnswer = Schema.Struct({
+  choice: Schema.Literals(["Yes", "No"]),
+  reason: Schema.optional(Schema.String),
+  note: Schema.String,
+  answeredBy: Schema.optional(Schema.String),
+  answeredAt: Schema.optional(Schema.String),
+});
+
+/** Asks a question whose answer takes a field beside the choice and the reason. */
+const fields = workflow(
+  "fields",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.NullOr(FieldAnswer) },
+  () =>
+    Effect.map(
+      waitAs("ask", "wanted", {
+        returns: FieldAnswer,
+        request: { title: "Noted?", choices: ["Yes", "No"] },
+      }),
+      Option.getOrNull,
+    ),
+);
+
 /** Says what it is about, once or more, then waits; or starts one about a thread and finds it. */
 const about = workflow(
   "about",
@@ -1118,6 +1143,7 @@ const harness = Effect.fnUntraced(function* (
     ...pooled,
     about,
     aboutFinder,
+    fields,
   ];
   const engineOf = (registered: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(registered, store).pipe(
@@ -4067,4 +4093,68 @@ it.effect("a start binds a thread once, and a summary exports a payload schema w
       [noted, unschemable],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a question says what else its answer takes, and an answer keeps what only it may say",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("fields", {}, { idempotencyKey: "f" });
+          yield* workflows.waitFor(runId, status("waiting"));
+          const [question] = yield* workflows.questions;
+          // The field beside the choice and the reason is described; the rest is not asked for again.
+          assert.deepStrictEqual(question?.inputSchema, {
+            type: "object",
+            properties: { note: { type: "string" } },
+            required: ["note"],
+          });
+          // A plain ask is left as it was, with no schema to carry.
+          const plain = yield* workflows.start("described", {}, { idempotencyKey: "p" });
+          yield* workflows.waitFor(plain.runId, status("waiting"));
+          assert.isUndefined(
+            (yield* workflows.questions).find((asked) => asked.runId === plain.runId)?.inputSchema,
+          );
+
+          // An answer without the field the wait asks for is refused as it was.
+          const refused = yield* workflows
+            .answer(runId, "wanted", { choice: "Yes" })
+            .pipe(Effect.flip);
+          assert.include(refused.message, "wanted waits for");
+
+          // Fields named as what only the answer and the server may say are dropped.
+          const before = yield* DateTime.now;
+          yield* workflows.answer(
+            runId,
+            "wanted",
+            mergeWorkflowAnswerValue({
+              choice: "Yes",
+              reason: "because",
+              fields: {
+                note: "keep me",
+                choice: "No",
+                reason: "not mine to give",
+                answeredBy: "someone else",
+                answeredBySession: "someone-elses-session",
+                answeredAt: "never",
+              },
+            }),
+            { label: "Laptop", sessionId: "session-laptop" },
+          );
+          const after = yield* DateTime.now;
+          const done = yield* workflows.waitFor(runId, status("completed"));
+          const { answeredAt, ...answer } = done.result as { readonly answeredAt: string };
+          assert.isTrue(stampedBetween(answeredAt, before, after), answeredAt);
+          assert.deepStrictEqual(answer, {
+            choice: "Yes",
+            reason: "because",
+            note: "keep me",
+            answeredBy: "Laptop",
+          });
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
