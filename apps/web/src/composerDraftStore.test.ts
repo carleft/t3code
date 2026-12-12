@@ -1828,3 +1828,86 @@ describe("composerDraftStore checkout pull request", () => {
     expect(toLink()).toBeNull();
   });
 });
+
+describe("composerDraftStore workflow launch", () => {
+  const threadId = ThreadId.make("thread-workflow-launch");
+  const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+
+  beforeEach(() => {
+    resetComposerDraftStore();
+  });
+
+  it("keeps a workflow and its typed fields on the draft, and drops the draft when both are gone", () => {
+    const store = useComposerDraftStore.getState();
+    store.setWorkflowLaunch(threadRef, { workflow: "review", fields: { mode: "fast" } });
+
+    expect(store.getComposerDraft(threadRef)?.workflowLaunch).toEqual({
+      workflow: "review",
+      fields: { mode: "fast" },
+    });
+
+    store.setWorkflowLaunch(threadRef, { workflow: "review", fields: { mode: "slow" } });
+    expect(store.getComposerDraft(threadRef)?.workflowLaunch?.fields).toEqual({ mode: "slow" });
+
+    store.setWorkflowLaunch(threadRef, null);
+    expect(store.getComposerDraft(threadRef)).toBeNull();
+  });
+
+  it("survives a round trip through storage without touching the interaction mode", () => {
+    const store = useComposerDraftStore.getState();
+    store.setInteractionMode(threadRef, "plan");
+    store.setWorkflowLaunch(threadRef, { workflow: "review", fields: { mode: "fast" } });
+
+    const persistApi = useComposerDraftStore.persist as unknown as {
+      getOptions: () => {
+        merge: (
+          persistedState: unknown,
+          currentState: ReturnType<typeof useComposerDraftStore.getState>,
+        ) => ReturnType<typeof useComposerDraftStore.getState>;
+      };
+    };
+    const persisted = partializeComposerDraftStoreState(useComposerDraftStore.getState());
+    const key = threadKeyFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(persisted.draftsByThreadKey[key]?.workflowLaunch).toEqual({
+      workflow: "review",
+      fields: { mode: "fast" },
+    });
+
+    resetComposerDraftStore();
+    const hydrated = persistApi.getOptions().merge(persisted, useComposerDraftStore.getState());
+    expect(hydrated.draftsByThreadKey[key]).toMatchObject({
+      interactionMode: "plan",
+      workflowLaunch: { workflow: "review", fields: { mode: "fast" } },
+    });
+  });
+
+  it("reads a stored launch whose fields are not strings as no launch at all", () => {
+    const persistApi = useComposerDraftStore.persist as unknown as {
+      getOptions: () => {
+        merge: (
+          persistedState: unknown,
+          currentState: ReturnType<typeof useComposerDraftStore.getState>,
+        ) => ReturnType<typeof useComposerDraftStore.getState>;
+      };
+    };
+    const key = threadKeyFor(threadId, TEST_ENVIRONMENT_ID);
+    const hydrated = persistApi.getOptions().merge(
+      {
+        draftsByThreadKey: {
+          [key]: {
+            prompt: "kept",
+            attachments: [],
+            workflowLaunch: { workflow: "review", fields: { mode: 3 } },
+          },
+        },
+        draftThreadsByThreadKey: {},
+        logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+      },
+      useComposerDraftStore.getState(),
+    );
+    expect(hydrated.draftsByThreadKey[key]).toMatchObject({
+      prompt: "kept",
+      workflowLaunch: { workflow: "review" },
+    });
+  });
+});

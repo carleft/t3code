@@ -13,6 +13,7 @@ import {
   defaultWorkflowListTab,
   defaultWorkflowRunId,
   groupWorkflowRuns,
+  mergeThreadWorkflowRuns,
   readWorkflowQuestion,
   workflowAgentSummary,
   workflowChip,
@@ -474,5 +475,43 @@ describe("workflowOneLine", () => {
     expect(workflowOneLine('Split on "." and "?" only. Tests pass.')).toBe(
       'Split on "." and "?" only.',
     );
+  });
+});
+
+describe("mergeThreadWorkflowRuns", () => {
+  const thread = (key: string) => ({
+    kind: "thread" as const,
+    key,
+    address: { threadId: key },
+    title: key,
+    url: null,
+  });
+  const questionFor = (runId: string, name: string) => question(runId, { title: name, name });
+
+  it("keeps the live copy of a thread run and the about copy of one the live list dropped", () => {
+    const older = run("r1", { updatedAt: at(1), subject: thread("thread-1"), detail: "old" });
+    const newer = run("r1", { updatedAt: at(3), subject: thread("thread-1"), detail: "live" });
+    const dropped = run("r2", { updatedAt: at(2), subject: thread("thread-1") });
+    const other = run("r3", { updatedAt: at(4), subject: thread("thread-2") });
+    const onlyLive = run("r4", { updatedAt: at(5), subject: thread("thread-1") });
+    const merged = mergeThreadWorkflowRuns(
+      {
+        workflows: [],
+        runs: [onlyLive, newer, other],
+        questions: [questionFor("r1", "live"), questionFor("r4", "go")],
+      },
+      {
+        runs: [older, dropped],
+        questions: [questionFor("r1", "stale"), questionFor("r2", "kept")],
+      },
+      "thread-1",
+    );
+    expect(merged.runs.map((item) => item.runId)).toEqual(["r4", "r1", "r2"]);
+    expect(merged.runs.find((item) => item.runId === "r1")?.detail).toBe("live");
+    expect(merged.questions.map((item) => [item.runId, item.request])).toEqual([
+      ["r2", { title: "kept", name: "kept" }],
+      ["r1", { title: "live", name: "live" }],
+      ["r4", { title: "go", name: "go" }],
+    ]);
   });
 });

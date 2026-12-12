@@ -121,6 +121,7 @@ import {
   useSharedPullRequestSummary,
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
@@ -741,6 +742,34 @@ function previewFaviconOf(
   return { url, capturedUrl };
 }
 
+/** A dot when the run is paused or still has a question open. */
+function WorkflowRunSurfaceIcon({
+  surface,
+}: {
+  surface: Extract<RightPanelSurface, { kind: "workflow-run" }>;
+}) {
+  const environmentId = surface.environmentId as EnvironmentId;
+  const detail = useEnvironmentQuery(
+    serverEnvironment.workflowRun({ environmentId, input: { runId: surface.runId } }),
+  );
+  const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
+  const paused =
+    detail.data?.run.status === "paused" ||
+    (live.data?.runs.some((run) => run.runId === surface.runId && run.status === "paused") ??
+      false);
+  const question =
+    (detail.data?.questions?.length ?? 0) > 0 ||
+    (live.data?.questions.some((item) => item.runId === surface.runId) ?? false);
+  return (
+    <>
+      <WorkflowIcon className="size-3 shrink-0" />
+      {paused || question ? (
+        <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-info" aria-hidden />
+      ) : null}
+    </>
+  );
+}
+
 function SurfaceIcon({
   surface,
   previewUrl,
@@ -808,7 +837,7 @@ function SurfaceIcon({
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
-      return <WorkflowIcon className="size-3 shrink-0" />;
+      return <WorkflowRunSurfaceIcon surface={surface} />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />

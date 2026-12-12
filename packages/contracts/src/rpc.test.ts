@@ -2,9 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
+import { AuthOrchestrationOperateScope } from "./auth.ts";
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import { CLIENT_GUARDED_RPC_SCOPES } from "./clientRpcPermissions.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
+import { WorkflowSummary } from "./workflow.ts";
 
 describe("WebSocket RPC contracts", () => {
   it("only accepts asset and upload URLs on their own server routes", () => {
@@ -78,5 +81,51 @@ describe("WebSocket RPC contracts", () => {
 
     expect(Exit.isSuccess(decode({ ...request, path: null }))).toBe(true);
     expect(Exit.isFailure(decode({ ...request, path: "/repo/.git/hooks" }))).toBe(true);
+  });
+
+  it("starts a workflow with an optional thread subject and an optional payload schema", () => {
+    const start = WsRpcGroup.requests.get(WS_METHODS.workflowsStart);
+    if (start === undefined) throw new Error("workflows.start is not registered");
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.workflowsStart]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    const decode = Schema.decodeUnknownExit(start.payloadSchema);
+    const decodeResult = Schema.decodeUnknownExit(start.successSchema);
+    expect(
+      Exit.isSuccess(decode({ workflow: "review", input: { task: "ship" }, idempotencyKey: "k1" })),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decode({
+          workflow: "review",
+          input: {},
+          idempotencyKey: "k1",
+          subject: {
+            kind: "thread",
+            key: "thread-1",
+            address: { threadId: "thread-1" },
+            title: "Chat",
+            url: null,
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isSuccess(decodeResult({ runId: "run-1" }))).toBe(true);
+
+    const summary = Schema.decodeUnknownExit(WorkflowSummary);
+    expect(Exit.isSuccess(summary({ name: "review", version: 1, triggers: [] }))).toBe(true);
+    const described = summary({
+      name: "review",
+      version: 1,
+      triggers: [],
+      payloadSchema: { type: "object", properties: { task: { type: "string" } } },
+    });
+    expect(Exit.isSuccess(described)).toBe(true);
+    if (Exit.isSuccess(described)) {
+      expect(described.value.payloadSchema).toEqual({
+        type: "object",
+        properties: { task: { type: "string" } },
+      });
+    }
   });
 });

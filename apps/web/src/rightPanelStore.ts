@@ -253,12 +253,14 @@ interface RightPanelStoreState {
   ) => void;
   openIssue: (ref: ScopedThreadRef, target: IssueSurfaceTarget) => void;
   /**
-   * Makes `target` the panel's one tab, in place of the run it held. The panel opens only the
-   * first time; after that it stays as the user left it.
+   * Opens a run. Without `alongside`, and on the workflows page, it is the panel's one tab, and
+   * the panel opens only the first time. `alongside` keeps the thread's other tabs and focuses
+   * the run. A later progress update must not call this after the person closed that tab.
    */
   openWorkflowRun: (
     ref: ScopedThreadRef,
     target: { environmentId: string; runId: string; title: string },
+    options?: { readonly placement?: "replace" | "alongside" },
   ) => void;
   setPullRequestDetailTab: (
     ref: ScopedThreadRef,
@@ -1210,31 +1212,54 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               : next;
           }),
         ),
-      openWorkflowRun: (ref, target) =>
-        set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => {
+      openWorkflowRun: (ref, target, options) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(ref);
+          return automaticUpdate(state, threadKey, (current) => {
             const surface = {
               id: `workflow-run:${target.environmentId}:${target.runId}`,
               kind: "workflow-run",
               ...target,
             } as const;
-            const [shown] = current.surfaces;
+            const alongside =
+              options?.placement === "alongside" && !isPullRequestsPanelKey(threadKey);
+            if (!alongside) {
+              const [shown] = current.surfaces;
+              if (
+                current.surfaces.length === 1 &&
+                shown?.kind === "workflow-run" &&
+                shown.id === surface.id &&
+                shown.title === surface.title
+              ) {
+                return current;
+              }
+              return {
+                ...current,
+                isOpen: current.isOpen || current.surfaces.length === 0,
+                activeSurfaceId: surface.id,
+                surfaces: [surface],
+              };
+            }
+            const existing = current.surfaces.find((entry) => entry.id === surface.id);
             if (
-              current.surfaces.length === 1 &&
-              shown?.kind === "workflow-run" &&
-              shown.id === surface.id &&
-              shown.title === surface.title
+              current.isOpen &&
+              current.activeSurfaceId === surface.id &&
+              existing?.kind === "workflow-run" &&
+              existing.title === surface.title
             ) {
               return current;
             }
             return {
               ...current,
-              isOpen: current.isOpen || current.surfaces.length === 0,
+              isOpen: true,
               activeSurfaceId: surface.id,
-              surfaces: [surface],
+              surfaces:
+                existing === undefined
+                  ? [...current.surfaces, surface]
+                  : current.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)),
             };
-          }),
-        ),
+          });
+        }),
       setPullRequestDetailTab: (ref, surfaceId, detailTab) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);

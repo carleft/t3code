@@ -52,6 +52,7 @@ import {
   type EngineWorkflow,
   engineTag,
   engineWorkflow,
+  jsonSchemaOf,
   layerDefinition,
   text,
   wakeOf,
@@ -1059,23 +1060,33 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         : ""
     }`;
   };
+  // Once, while the definitions load. A payload that is not JSON Schema is left undescribed.
+  const payloadSchemaOf = (payload: Schema.Top): Schema.Json | undefined => {
+    try {
+      const text = JSON.stringify(jsonSchemaOf(payload));
+      return text === undefined ? undefined : (JSON.parse(text) as Schema.Json);
+    } catch {
+      return undefined;
+    }
+  };
   const summaries = [...new Set(registered.map(([definition]) => definition.name))].flatMap(
     (name) => {
       const found = latest(name);
-      return found === undefined
-        ? []
-        : [
-            {
-              name,
-              version: found[0].version,
-              triggers: found[0].triggers.map(triggerText),
-              ...(Object.keys(found[0].asks).length === 0
-                ? {}
-                : {
-                    asks: Object.entries(found[0].asks).map(([kind, label]) => ({ kind, label })),
-                  }),
-            },
-          ];
+      if (found === undefined) return [];
+      const payloadSchema = payloadSchemaOf(found[0].payload);
+      return [
+        {
+          name,
+          version: found[0].version,
+          triggers: found[0].triggers.map(triggerText),
+          ...(Object.keys(found[0].asks).length === 0
+            ? {}
+            : {
+                asks: Object.entries(found[0].asks).map(([kind, label]) => ({ kind, label })),
+              }),
+          ...(payloadSchema === undefined ? {} : { payloadSchema }),
+        },
+      ];
     },
   );
   const watch: Workflows["Service"]["watch"] = Stream.unwrap(

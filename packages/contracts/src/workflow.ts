@@ -134,6 +134,11 @@ export const WorkflowSummary = Schema.Struct({
   triggers: Schema.Array(Schema.String),
   /** The kinds of question it declares, in that order, each with its label. Absent when none. */
   asks: Schema.optional(Schema.Array(Schema.Struct({ kind: Schema.String, label: Schema.String }))),
+  /**
+   * What a start must send, as JSON Schema. Absent when this server cannot describe the payload,
+   * and on a server older than that field.
+   */
+  payloadSchema: Schema.optional(Schema.Json),
 });
 export type WorkflowSummary = typeof WorkflowSummary.Type;
 
@@ -379,6 +384,20 @@ export const WorkflowRunCancelInput = Schema.Struct({
   runId: Schema.String,
   reason: Schema.optional(Schema.String),
 });
+
+/** A start from a client. `subject` is kept only when this key begins a run. */
+export const WorkflowStartInput = Schema.Struct({
+  workflow: Schema.String,
+  input: Schema.Json,
+  idempotencyKey: Schema.String,
+  subject: Schema.optional(WorkflowRunSubject),
+});
+export type WorkflowStartInput = typeof WorkflowStartInput.Type;
+
+export const WorkflowStartResult = Schema.Struct({
+  runId: Schema.String,
+});
+export type WorkflowStartResult = typeof WorkflowStartResult.Type;
 
 export class WorkflowRequestError extends Schema.TaggedError<WorkflowRequestError>()(
   "WorkflowRequestError",

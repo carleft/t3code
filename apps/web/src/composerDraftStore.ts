@@ -356,6 +356,15 @@ const PersistedTerminalContextDraft = Schema.Struct({
 });
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
+const PersistedWorkflowLaunch = Schema.Struct({
+  workflow: Schema.String,
+  /** Raw field values the person typed, keyed by the payload's property. */
+  fields: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** A JSON object that replaces the whole payload, for what the form cannot show. */
+  json: Schema.optionalKey(Schema.String),
+});
+type PersistedWorkflowLaunch = typeof PersistedWorkflowLaunch.Type;
+
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
@@ -371,6 +380,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  workflowLaunch: Schema.optionalKey(PersistedWorkflowLaunch),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -503,6 +513,19 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
+  /** Starting a durable workflow instead of a turn, with what the person filled in. */
+  workflowLaunch: WorkflowLaunchDraft | null;
+}
+
+/**
+ * The workflow the composer would start, and what it sends. `fields` and `json` are what the
+ * person typed, kept raw so a half-typed number stays theirs; the payload itself is built at
+ * send time from the workflow's own `payloadSchema`.
+ */
+export interface WorkflowLaunchDraft {
+  readonly workflow: string;
+  readonly fields?: Readonly<Record<string, string>>;
+  readonly json?: string;
 }
 
 export function composerDraftHasUserContent(
@@ -710,6 +733,10 @@ interface ComposerDraftStoreState {
   setInteractionMode: (
     threadRef: ComposerThreadTarget,
     interactionMode: ProviderInteractionMode | null | undefined,
+  ) => void;
+  setWorkflowLaunch: (
+    threadRef: ComposerThreadTarget,
+    workflowLaunch: WorkflowLaunchDraft | null,
   ) => void;
   addImage: (threadRef: ComposerThreadTarget, image: ComposerImageAttachment) => boolean;
   addImages: (
@@ -949,6 +976,7 @@ const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
   activeProvider: null,
   runtimeMode: null,
   interactionMode: null,
+  workflowLaunch: null,
 });
 
 function createEmptyThreadDraft(): ComposerThreadDraftState {
@@ -968,6 +996,7 @@ function createEmptyThreadDraft(): ComposerThreadDraftState {
     activeProvider: null,
     runtimeMode: null,
     interactionMode: null,
+    workflowLaunch: null,
   };
 }
 
@@ -978,6 +1007,7 @@ function composerDraftContent({
   modelSelectionExplicit: _modelSelectionExplicit,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
+  workflowLaunch: _workflowLaunch,
   ...content
 }: ComposerThreadDraftState) {
   return content;
@@ -1081,7 +1111,8 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
     draft.runtimeMode === null &&
-    draft.interactionMode === null
+    draft.interactionMode === null &&
+    draft.workflowLaunch === null
   );
 }
 
@@ -2190,6 +2221,30 @@ function normalizePersistedDraftThreads(
 const isThreadGroup = Schema.is(ThreadGroup);
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
 
+/** A workflow name and the raw values typed for it; anything else is not a workflow launch. */
+function normalizePersistedWorkflowLaunch(value: unknown): WorkflowLaunchDraft | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as { workflow?: unknown; fields?: unknown; json?: unknown };
+  if (typeof candidate.workflow !== "string" || candidate.workflow.trim().length === 0) {
+    return null;
+  }
+  const fields: Record<string, string> = {};
+  if (
+    candidate.fields &&
+    typeof candidate.fields === "object" &&
+    !Array.isArray(candidate.fields)
+  ) {
+    for (const [key, entry] of Object.entries(candidate.fields)) {
+      if (typeof entry === "string") fields[key] = entry;
+    }
+  }
+  return {
+    workflow: candidate.workflow,
+    ...(Object.keys(fields).length > 0 ? { fields } : {}),
+    ...(typeof candidate.json === "string" ? { json: candidate.json } : {}),
+  };
+}
+
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
 function normalizePersistedModelSelectionByProvider(
   value: object,
@@ -2291,6 +2346,7 @@ function normalizePersistedDraftsByThreadId(
       draftCandidate.interactionMode === "plan" || draftCandidate.interactionMode === "default"
         ? draftCandidate.interactionMode
         : null;
+    const workflowLaunch = normalizePersistedWorkflowLaunch(draftCandidate.workflowLaunch);
     const contextIds = new Map<string, string>();
     for (const [kind, entries] of [
       ["image", attachments],
@@ -2382,7 +2438,8 @@ function normalizePersistedDraftsByThreadId(
       replyTo === null &&
       !hasModelData &&
       !runtimeMode &&
-      !interactionMode
+      !interactionMode &&
+      workflowLaunch === null
     ) {
       continue;
     }
@@ -2417,6 +2474,7 @@ function normalizePersistedDraftsByThreadId(
         : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
+      ...(workflowLaunch ? { workflowLaunch } : {}),
     };
   }
 
@@ -2516,7 +2574,8 @@ export function partializeComposerDraftStoreState(
       draft.replyTo === null &&
       !hasModelData &&
       draft.runtimeMode === null &&
-      draft.interactionMode === null
+      draft.interactionMode === null &&
+      draft.workflowLaunch === null
     ) {
       continue;
     }
@@ -2586,6 +2645,19 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
+      ...(draft.workflowLaunch
+        ? {
+            workflowLaunch: {
+              workflow: draft.workflowLaunch.workflow,
+              ...(draft.workflowLaunch.fields
+                ? { fields: { ...draft.workflowLaunch.fields } }
+                : {}),
+              ...(draft.workflowLaunch.json === undefined
+                ? {}
+                : { json: draft.workflowLaunch.json }),
+            },
+          }
+        : {}),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
@@ -2869,6 +2941,7 @@ function toHydratedThreadDraft(
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
+    workflowLaunch: normalizePersistedWorkflowLaunch(persistedDraft.workflowLaunch),
   };
 }
 
@@ -3701,6 +3774,34 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...base,
               interactionMode: nextInteractionMode,
             };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        setWorkflowLaunch: (threadRef, workflowLaunch) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          if (threadKey.length === 0) {
+            return;
+          }
+          const next =
+            workflowLaunch === null || workflowLaunch.workflow.trim().length === 0
+              ? null
+              : workflowLaunch;
+          set((state) => {
+            const existing = state.draftsByThreadKey[threadKey];
+            if (!existing && next === null) {
+              return state;
+            }
+            const base = existing ?? createEmptyThreadDraft();
+            if (Equal.equals(base.workflowLaunch, next)) {
+              return state;
+            }
+            const nextDraft: ComposerThreadDraftState = { ...base, workflowLaunch: next };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
               delete nextDraftsByThreadKey[threadKey];

@@ -32,6 +32,7 @@ import {
   TargetIcon,
   TerminalIcon,
   TriangleAlertIcon,
+  WorkflowIcon,
 } from "lucide-react";
 import { Fragment } from "react";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -43,6 +44,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import type { ThreadNowItem } from "./ThreadNow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { endedStatusWord, type ThreadWorkflowNotice } from "./threadWorkflowBanners";
 
 export function extensionStatusBannerItem(
   statuses: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>,
@@ -393,4 +395,173 @@ export function branchMismatchBannerItem(
     dismissLabel: resolve(msg("Dismiss branch change notice")),
     onDismiss: input.onDismiss,
   };
+}
+
+/**
+ * One banner per thread's workflow runs that matter, the one that needs a person first. The
+ * run itself, with its steps and its questions, lives in the thread's own tab; this only says
+ * what changed and offers the way there.
+ */
+export function threadWorkflowBannerItems(
+  input: {
+    readonly notices: ReadonlyArray<ThreadWorkflowNotice>;
+    readonly onOpenRun: (runId: string, title: string) => void;
+    readonly onAnswer: (input: {
+      readonly runId: string;
+      readonly name: string;
+      readonly choice: string;
+    }) => void;
+    readonly onResume: (runId: string) => void;
+    readonly onDismiss: (runId: string) => void;
+  },
+  resolve: MessageResolver = m,
+): ReadonlyArray<ComposerBannerStackItem> {
+  const [first] = input.notices;
+  if (!first) return [];
+  const others = input.notices.length - 1;
+  const open = (
+    <InlineButton onClick={() => input.onOpenRun(first.run.runId, first.run.title)}>
+      <T>Open workflow</T>
+    </InlineButton>
+  );
+  const count =
+    others > 0 ? (
+      <span className="text-muted-foreground">
+        {resolve(others === 1 ? msg("+1 more run") : msg`+${others} more runs`)}
+      </span>
+    ) : null;
+  if (first.kind === "question") {
+    const title = first.view.title;
+    return [
+      {
+        id: `thread-workflow:${first.run.runId}:${first.question.name}`,
+        variant: "info",
+        icon: <WorkflowIcon className="text-info-foreground" />,
+        title: (
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="shrink-0 font-normal text-muted-foreground">
+              <T context="banner label before a workflow's question">Workflow asks</T>
+            </span>
+            <span className="min-w-0 truncate">{title}</span>
+          </span>
+        ),
+        description: first.run.title,
+        actions: (
+          <>
+            {first.quickChoices.length > 0 ? (
+              first.quickChoices.map((choice) => (
+                <Button
+                  key={choice}
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    input.onAnswer({
+                      runId: first.run.runId,
+                      name: first.question.name,
+                      choice,
+                    })
+                  }
+                >
+                  {choice}
+                </Button>
+              ))
+            ) : (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => input.onOpenRun(first.run.runId, first.run.title)}
+              >
+                <T>Review</T>
+              </Button>
+            )}
+            {count}
+          </>
+        ),
+      },
+    ];
+  }
+  if (first.kind === "paused") {
+    return [
+      {
+        id: `thread-workflow:${first.run.runId}:paused`,
+        variant: "warning",
+        icon: <TriangleAlertIcon className="text-warning-foreground" />,
+        title: (
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="shrink-0 font-normal text-muted-foreground">
+              <T context="banner label before a paused workflow's name">Workflow paused</T>
+            </span>
+            <span className="min-w-0 truncate">{first.run.title}</span>
+          </span>
+        ),
+        ...(first.run.detail === null ? {} : { description: first.run.detail }),
+        actions: (
+          <>
+            <Button size="xs" variant="ghost" onClick={() => input.onResume(first.run.runId)}>
+              <T context="verb, resumes a paused workflow">Retry</T>
+            </Button>
+            {open}
+            {count}
+          </>
+        ),
+      },
+    ];
+  }
+  if (first.kind === "active") {
+    const step = first.run.progress?.step;
+    const done = first.run.progress?.done;
+    return [
+      {
+        id: `thread-workflow:${first.run.runId}:active`,
+        variant: "default",
+        icon: <WorkflowIcon />,
+        title: (
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="shrink-0 font-normal text-muted-foreground">
+              <T context="banner label before a running workflow's name">Workflow running</T>
+            </span>
+            <span className="min-w-0 truncate">{first.run.title}</span>
+          </span>
+        ),
+        ...(step === null || step === undefined
+          ? {}
+          : {
+              description:
+                done === undefined
+                  ? step.name
+                  : resolve(msg`${{ step: step.name }} · ${{ done }} done`),
+            }),
+        actions: (
+          <>
+            {open}
+            {count}
+          </>
+        ),
+      },
+    ];
+  }
+  return [
+    {
+      id: `thread-workflow:${first.run.runId}:ended`,
+      variant: "default",
+      icon: <WorkflowIcon />,
+      title: (
+        <span className="flex min-w-0 items-baseline gap-1.5">
+          <span className="shrink-0 font-normal text-muted-foreground">
+            {resolve(msg`Workflow ${{ status: endedStatusWord(first.run.status, resolve) }}`)}
+          </span>
+          <span className="min-w-0 truncate">{first.run.title}</span>
+        </span>
+      ),
+      ...(first.run.detail === null ? {} : { description: first.run.detail }),
+      actions: (
+        <>
+          {open}
+          {count}
+        </>
+      ),
+      dismissLabel: resolve(msg("Dismiss workflow notice")),
+      onDismiss: () => input.onDismiss(first.run.runId),
+    },
+  ];
 }

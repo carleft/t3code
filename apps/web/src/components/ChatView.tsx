@@ -295,6 +295,7 @@ import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type DraftThreadEnvMode,
+  type WorkflowLaunchDraft,
   composerTargetKey,
   useComposerDraftStore,
   DraftId,
@@ -453,7 +454,12 @@ import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
-import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
+import {
+  branchMismatchBannerItem,
+  extensionStatusBannerItem,
+  threadWorkflowBannerItems,
+} from "./chat/ThreadActivityBanners";
+import { useThreadWorkflowRuns } from "./chat/useThreadWorkflowRuns";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -827,6 +833,10 @@ export default function ChatView(props: ChatViewProps) {
     const draft = store.getComposerDraft(composerDraftTarget);
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
   });
+  const workflowLaunch = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.workflowLaunch ?? null,
+  );
+  const setWorkflowLaunch = useComposerDraftStore((store) => store.setWorkflowLaunch);
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const composerImagesRef = useRef<ComposerImageAttachment[]>([]);
@@ -3014,6 +3024,21 @@ export default function ChatView(props: ChatViewProps) {
     !queuedRunEdit.isEditing;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
+  // A workflow takes the composer text as its own field, so anything the text belongs to
+  // instead of the next send keeps the chip closed.
+  const workflowLaunchDisabledReason =
+    pendingUserInputs.length > 0
+      ? gt`Answer the question first; a workflow cannot start from this message.`
+      : queuedRunEdit.isEditing
+        ? gt`Save or discard the queued message before starting a workflow.`
+        : multipleModelSelections !== null
+          ? gt`Starting several models at once cannot start a workflow.`
+          : composerHasAttachments
+            ? gt`Remove the attachments to start a workflow from this message.`
+            : null;
+  const setWorkflowLaunchStable = useStableCallback((next: WorkflowLaunchDraft | null) =>
+    setWorkflowLaunch(composerDraftTarget, next),
+  );
   const cancelHeldSendStable = useStableCallback(() => {
     cancelHeldComposerSend(composerDraftTargetKey);
     focusComposerStable();
@@ -3072,6 +3097,57 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const answerWorkflowQuestion = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
+    label: "workflow answer",
+    reportFailure: false,
+  });
+  const resumeWorkflowRun = useAtomCommand(serverEnvironment.resumeWorkflowRun, {
+    label: "workflow resume",
+    reportFailure: false,
+  });
+  const openWorkflowRunInPanel = useStableCallback((runId: string, title: string) => {
+    if (!activeThreadRef) return;
+    useRightPanelStore
+      .getState()
+      .openWorkflowRun(
+        activeThreadRef,
+        { environmentId: activeThreadRef.environmentId, runId, title },
+        { placement: "alongside" },
+      );
+  });
+  const threadWorkflows = useThreadWorkflowRuns({
+    environmentId,
+    // A draft thread starts runs under its own id, before any provider turn makes it a server thread.
+    threadId,
+    onOpenRun: openWorkflowRunInPanel,
+  });
+  const threadWorkflowBannerItemList = threadWorkflowBannerItems({
+    notices: threadWorkflows.notices,
+    onOpenRun: openWorkflowRunInPanel,
+    onAnswer: (answer) => {
+      void answerWorkflowQuestion({ environmentId, input: answer }).then((result) => {
+        if (result._tag === "Failure") {
+          setThreadError(
+            threadId,
+            thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+              gt`Could not answer the workflow.`,
+          );
+        }
+      });
+    },
+    onResume: (runId) => {
+      void resumeWorkflowRun({ environmentId, input: { runId } }).then((result) => {
+        if (result._tag === "Failure") {
+          setThreadError(
+            threadId,
+            thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+              gt`Could not resume the workflow.`,
+          );
+        }
+      });
+    },
+    onDismiss: threadWorkflows.dismiss,
+  });
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
@@ -3154,6 +3230,7 @@ export default function ChatView(props: ChatViewProps) {
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
+        ...threadWorkflowBannerItemList,
       ];
     }
     return [
@@ -3167,6 +3244,7 @@ export default function ChatView(props: ChatViewProps) {
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,
+      ...threadWorkflowBannerItemList,
       branchMismatchBannerItem(
         {
           mismatchKey: activeBranchMismatchKey,
@@ -3559,6 +3637,11 @@ export default function ChatView(props: ChatViewProps) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    workflowLaunch,
+    onWorkflowRunStarted: (runId: string, title: string) => {
+      threadWorkflows.markStarted(runId);
+      openWorkflowRunInPanel(runId, title);
+    },
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -4465,6 +4548,9 @@ export default function ChatView(props: ChatViewProps) {
                                   onChangeActivePendingUserInputCustomAnswer
                                 }
                                 onProviderModelSelect={onProviderModelSelectStable}
+                                workflowLaunch={workflowLaunch}
+                                workflowLaunchDisabledReason={workflowLaunchDisabledReason}
+                                onWorkflowLaunchChange={setWorkflowLaunchStable}
                                 onOpenProviderSetup={openProviderSetupStable}
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}

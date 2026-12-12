@@ -61,6 +61,8 @@ interface ComposerPrimaryActionsProps {
   isEnvironmentUnavailable: boolean;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
+  /** The send starts the picked workflow, even when the composer text is empty. */
+  launchingWorkflow?: boolean;
   canResume?: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage?: boolean;
@@ -267,6 +269,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isEnvironmentUnavailable,
   isPreparingWorktree,
   hasSendableContent,
+  launchingWorkflow = false,
   canResume = false,
   preserveComposerFocusOnPointerDown = false,
   isEditingQueuedMessage = false,
@@ -391,6 +394,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   if (
     (canInterrupt || stopPhase === "pending" || stopPhase === "timedOut") &&
     !hasSendableContent &&
+    !launchingWorkflow &&
     !isEditingQueuedMessage &&
     !isSendHeld
   ) {
@@ -402,7 +406,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
-  const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
+  const showResume =
+    canResume && !hasSendableContent && !launchingWorkflow && !isEditingQueuedMessage;
 
   const compactTokens =
     compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage
@@ -414,13 +419,15 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     ? gt`Resume thread`
     : isEditingQueuedMessage
       ? gt`Update queued message`
-      : compactsBeforeSend
-        ? gt`Compact and send`
-        : isQueuing
-          ? gt`Queue message`
-          : isRunning
-            ? gt`Steer message`
-            : gt`Submit message`;
+      : launchingWorkflow
+        ? gt`Run workflow`
+        : compactsBeforeSend
+          ? gt`Compact and send`
+          : isQueuing
+            ? gt`Queue message`
+            : isRunning
+              ? gt`Steer message`
+              : gt`Submit message`;
   const submitStatus = isEnvironmentUnavailable
     ? gt`Environment disconnected`
     : isSendHeld
@@ -473,7 +480,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         isBusyOrHeld ||
         isSendDisabled ||
         isEnvironmentUnavailable ||
-        (!hasSendableContent && !showResume)
+        (!hasSendableContent && !showResume && !launchingWorkflow)
       }
       aria-label={submitStatus ?? submitLabel}
       aria-busy={isBusyOrHeld || undefined}

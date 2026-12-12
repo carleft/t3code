@@ -2309,11 +2309,11 @@ it.effect("a watcher is sent the runs again when one changes", () =>
         );
         assert.deepStrictEqual([first.runs, first.questions], [[], []]);
         // What exists is listed before anything has run, with what starts it.
-        assert.deepInclude(first.workflows, {
-          name: "inbound",
-          version: 1,
-          triggers: ["webhook push"],
-        });
+        const inbound = first.workflows.find((summary) => summary.name === "inbound");
+        assert.deepStrictEqual(
+          [inbound?.name, inbound?.version, inbound?.triggers],
+          ["inbound", 1, ["webhook push"]],
+        );
         const { runId } = yield* workflows.start(
           "review",
           { change: "c9", timeout: "1 hour" },
@@ -4002,6 +4002,69 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
         assert.equal(yield* Ref.get(executed), 0);
       }),
       [effects],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a start binds a thread once, and a summary exports a payload schema when it can", () =>
+  Effect.gen(function* () {
+    const noted = workflow(
+      "noted",
+      { version: 1, payload: Schema.Struct({ task: Schema.String }) },
+      () => Effect.void,
+    );
+    // The payload is a JSON codec, but its check refuses to become JSON Schema.
+    const unschemable = workflow(
+      "unschemable",
+      {
+        version: 1,
+        payload: Schema.Struct({
+          task: Schema.String.check(
+            Schema.makeFilter(() => true, {
+              toJsonSchema: () => {
+                throw new Error("no schema");
+              },
+            }),
+          ),
+        }),
+      },
+      () => Effect.void,
+    );
+    const subject = {
+      kind: "thread",
+      key: "thread-9",
+      address: { threadId: "thread-9" },
+      title: "Chat",
+      url: null,
+    };
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const snapshot = Option.getOrThrow(
+          yield* Stream.runHead(Workflows.wholeLists(workflows.watch)),
+        );
+        const described = snapshot.workflows.find((item) => item.name === "noted");
+        const omitted = snapshot.workflows.find((item) => item.name === "unschemable");
+        assert.equal(omitted?.payloadSchema, undefined);
+        assert.include(JSON.stringify(described?.payloadSchema), '"task"');
+        const first = yield* workflows.start(
+          "noted",
+          { task: "hi" },
+          { idempotencyKey: "k", subject },
+        );
+        const again = yield* workflows.start(
+          "noted",
+          { task: "changed" },
+          {
+            idempotencyKey: "k",
+            subject: { ...subject, key: "other", address: { threadId: "other" }, title: "Other" },
+          },
+        );
+        assert.equal(again.runId, first.runId);
+        assert.deepStrictEqual((yield* workflows.get(first.runId)).run.subject, subject);
+      }),
+      [noted, unschemable],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

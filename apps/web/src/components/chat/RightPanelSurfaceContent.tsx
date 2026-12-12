@@ -37,6 +37,7 @@ import {
   loadIssueDetailPanel,
   loadPullRequestDetailPanel,
   loadThreadPullRequestsPanel,
+  loadThreadWorkflowRunPanel,
 } from "./rightPanelSurfacePreload";
 
 const PreviewPanel = lazy(() =>
@@ -50,6 +51,7 @@ const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 const IssueDetailPanel = lazy(() => trackRequiredChunkLoad(loadIssueDetailPanel));
 const ThreadPullRequestsPanel = lazy(() => trackRequiredChunkLoad(loadThreadPullRequestsPanel));
+const ThreadWorkflowRunPanel = lazy(() => trackRequiredChunkLoad(loadThreadWorkflowRunPanel));
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -261,6 +263,17 @@ export function RightPanelSurfaceContent(props: {
       return (
         <Suspense fallback={null}>
           <ThreadPullRequestsPanel threadRef={threadRef} />
+        </Suspense>
+      );
+    case "workflow-run":
+      return (
+        <Suspense fallback={null}>
+          <ThreadWorkflowRunPanel
+            key={surface.id}
+            threadRef={threadRef}
+            environmentId={surface.environmentId as EnvironmentId}
+            runId={surface.runId}
+          />
         </Suspense>
       );
     case "subagents":

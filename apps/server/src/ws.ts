@@ -3193,6 +3193,19 @@ export const layerWsRpc = (
           workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsCancel]: (input) =>
           workflows.cancel(input.runId, input.reason).pipe(Effect.mapError(toWorkflowRequestError)),
+        [WS_METHODS.workflowsStart]: (input) =>
+          input.idempotencyKey.length === 0
+            ? Effect.fail(
+                new WorkflowRequestError({
+                  message: "A workflow start needs an idempotency key.",
+                }),
+              )
+            : workflows
+                .start(input.workflow, input.input, {
+                  idempotencyKey: input.idempotencyKey,
+                  ...(input.subject === undefined ? {} : { subject: input.subject }),
+                })
+                .pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsGetDefinition]: (_input) => workflowDefinitions.read,
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),

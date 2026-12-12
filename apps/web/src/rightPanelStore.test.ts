@@ -993,3 +993,62 @@ describe("rightPanelStore", () => {
     ]);
   });
 });
+
+describe("openWorkflowRun", () => {
+  const target = { environmentId: "env-1", runId: "run-1", title: "Review" };
+  const surfaceId = "workflow-run:env-1:run-1";
+  const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+  it("replaces the panel with one run tab", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "diff");
+    store.open(refA, "files");
+    store.openTerminal(refA, "term-1");
+    store.openWorkflowRun(refA, target);
+    expect(panel().surfaces.map((surface) => surface.kind)).toEqual(["workflow-run"]);
+    expect(panel().activeSurfaceId).toBe(surfaceId);
+    expect(panel().isOpen).toBe(true);
+    const before = panel();
+    store.openWorkflowRun(refA, target);
+    expect(panel()).toBe(before);
+  });
+
+  it("keeps a thread's other tabs and updates the run tab's title", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "diff");
+    store.open(refA, "files");
+    store.openTerminal(refA, "term-1");
+    store.openWorkflowRun(refA, target, { placement: "alongside" });
+    expect(panel().surfaces.map((surface) => surface.kind)).toEqual([
+      "diff",
+      "files",
+      "terminal",
+      "workflow-run",
+    ]);
+    expect(panel().activeSurfaceId).toBe(surfaceId);
+    store.activateSurface(refA, "diff");
+    store.openWorkflowRun(refA, { ...target, title: "Review again" }, { placement: "alongside" });
+    expect(panel().surfaces.map((surface) => surface.kind)).toEqual([
+      "diff",
+      "files",
+      "terminal",
+      "workflow-run",
+    ]);
+    expect(panel().surfaces.find((surface) => surface.kind === "workflow-run")).toMatchObject({
+      title: "Review again",
+    });
+    expect(panel().activeSurfaceId).toBe(surfaceId);
+    expect(panel().isOpen).toBe(true);
+  });
+
+  it("still replaces the workflows page when asked to open alongside", () => {
+    const workflows = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("workflows-panel"));
+    const store = useRightPanelStore.getState();
+    store.open(workflows, "diff");
+    store.open(workflows, "files");
+    store.openWorkflowRun(workflows, target, { placement: "alongside" });
+    const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, workflows);
+    expect(state.surfaces.map((surface) => surface.kind)).toEqual(["workflow-run"]);
+    expect(state.activeSurfaceId).toBe(surfaceId);
+  });
+});

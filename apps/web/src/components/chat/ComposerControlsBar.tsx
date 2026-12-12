@@ -31,6 +31,8 @@ import {
 } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
+import { ComposerWorkflowControl } from "./ComposerWorkflowControl";
+import type { WorkflowLaunchDraft } from "~/composerDraftStore";
 
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
@@ -88,6 +90,10 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  /** The workflow the composer would start instead of a turn, and why it cannot pick one now. */
+  workflowLaunch: WorkflowLaunchDraft | null;
+  workflowLaunchDisabledReason: string | null;
+  onWorkflowLaunchChange: (workflowLaunch: WorkflowLaunchDraft | null) => void;
 }) {
   const {
     environmentId,
@@ -133,6 +139,9 @@ export function ComposerControlsBar(props: {
     onModelPickerOpenChange,
     modelPickerIconClassName,
     getModelDisabledReason,
+    workflowLaunch,
+    workflowLaunchDisabledReason,
+    onWorkflowLaunchChange,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
   const {
@@ -251,6 +260,15 @@ export function ComposerControlsBar(props: {
       {...(onAddProvider ? { onAddProvider } : {})}
     />
   );
+  const workflowControl = (
+    <ComposerWorkflowControl
+      environmentId={environmentId}
+      workflowLaunch={workflowLaunch}
+      disabledReason={workflowLaunchDisabledReason}
+      size={controlSize}
+      onChange={onWorkflowLaunchChange}
+    />
+  );
   return showProviderUnavailable ? (
     <ComposerControl
       type="button"
@@ -269,6 +287,7 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      {workflowControl}
 
       <>
         {restingBlockDefs.map((def, index) => {

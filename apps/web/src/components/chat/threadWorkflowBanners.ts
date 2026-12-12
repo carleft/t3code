@@ -1,0 +1,192 @@
+import { readWorkflowQuestion, type WorkflowQuestionView } from "@t3tools/client-runtime/workflows";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "~/i18n/messages";
+
+/** What one run needs from the person, in the order a banner shows it. */
+export type ThreadWorkflowNotice =
+  | {
+      readonly kind: "question";
+      readonly run: WorkflowRun;
+      readonly question: WorkflowQuestion;
+      readonly view: WorkflowQuestionView;
+      /** The choices this banner can answer itself: at most two, none needing a reason. */
+      readonly quickChoices: ReadonlyArray<string>;
+    }
+  | { readonly kind: "paused"; readonly run: WorkflowRun }
+  | { readonly kind: "active"; readonly run: WorkflowRun }
+  | { readonly kind: "ended"; readonly run: WorkflowRun };
+
+const RANK: Record<ThreadWorkflowNotice["kind"], number> = {
+  question: 0,
+  paused: 1,
+  active: 2,
+  ended: 3,
+};
+
+const ENDED_STATUSES = new Set(["completed", "stopped", "cancelled", "skipped"]);
+
+/** One notice per run: what needs a person first, then a pause, then work, then how it ended. */
+function noticeOf(
+  run: WorkflowRun,
+  questions: ReadonlyArray<WorkflowQuestion>,
+): ThreadWorkflowNotice | null {
+  const question = questions.find((candidate) => candidate.runId === run.runId);
+  if (question !== undefined) {
+    const view = readWorkflowQuestion(question);
+    const quickChoices =
+      view.choices.length > 0 &&
+      view.choices.length <= 2 &&
+      view.choices.every((choice) => !choice.requireReason)
+        ? view.choices.map((choice) => choice.value)
+        : [];
+    return { kind: "question", run, question, view, quickChoices };
+  }
+  if (run.status === "paused") return { kind: "paused", run };
+  if (ENDED_STATUSES.has(run.status)) return { kind: "ended", run };
+  return { kind: "active", run };
+}
+
+/**
+ * The notices for a thread's runs, the one that needs a person first. `skipped` runs show only
+ * when this session started them here; the rest of an old finished list stays out of the way.
+ */
+export function threadWorkflowNotices(input: {
+  readonly runs: ReadonlyArray<WorkflowRun>;
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+  /** Runs this session started from this composer. */
+  readonly startedRunIds: ReadonlySet<string>;
+  readonly dismissedRunIds: ReadonlySet<string>;
+}): ReadonlyArray<ThreadWorkflowNotice> {
+  const notices = input.runs.flatMap((run) => {
+    if (input.dismissedRunIds.has(run.runId)) return [];
+    if (run.status === "skipped" && !input.startedRunIds.has(run.runId)) return [];
+    const notice = noticeOf(run, input.questions);
+    return notice === null ? [] : [notice];
+  });
+  return notices.sort(
+    (left, right) =>
+      RANK[left.kind] - RANK[right.kind] ||
+      right.run.updatedAt.localeCompare(left.run.updatedAt) ||
+      right.run.runId.localeCompare(left.run.runId),
+  );
+}
+
+/** A change worth telling the person about, once, when a run reaches it. */
+export type ThreadWorkflowTransition = {
+  readonly runId: string;
+  readonly title: string;
+  readonly workflow: string;
+  readonly kind: "question" | "paused" | "ended";
+  /** What the run asks, for the question a toast names. */
+  readonly questionTitle: string | null;
+  /** The question's own name, so two questions with one title stay two toasts. */
+  readonly questionName: string | null;
+  /** How it ended, for the toast's word. */
+  readonly status: string | null;
+};
+
+/** What a run looked like the last time the thread saw it, to tell a change from a first look. */
+export interface ThreadWorkflowSeen {
+  readonly status: string;
+  readonly questionKeys: ReadonlyArray<string>;
+}
+
+const questionKey = (question: WorkflowQuestion) => `${question.runId}\u0000${question.name}`;
+
+function transitionFor(
+  run: WorkflowRun,
+  kind: ThreadWorkflowTransition["kind"],
+  question: WorkflowQuestion | null,
+  status: string | null,
+): ThreadWorkflowTransition {
+  return {
+    runId: run.runId,
+    title: run.title,
+    workflow: run.workflow,
+    kind,
+    questionTitle: question === null ? null : readWorkflowQuestion(question).title,
+    questionName: question?.name ?? null,
+    status,
+  };
+}
+
+/** A run this session started, seen for the first time already waiting, paused or finished. */
+function unseenStartedTransition(
+  run: WorkflowRun,
+  questions: ReadonlyArray<WorkflowQuestion>,
+): ThreadWorkflowTransition | null {
+  const open = questions.find((question) => question.runId === run.runId);
+  if (open !== undefined) return transitionFor(run, "question", open, null);
+  if (run.status === "paused") return transitionFor(run, "paused", null, null);
+  if (ENDED_STATUSES.has(run.status)) return transitionFor(run, "ended", null, run.status);
+  return null;
+}
+
+/**
+ * The transitions between two looks at a thread's runs. `previous` being null is the first
+ * look: an old finished run says nothing, but a run this session just started can already be
+ * waiting or finished by the time that look arrives.
+ */
+export function threadWorkflowTransitions(
+  previous: ReadonlyMap<string, ThreadWorkflowSeen> | null,
+  input: {
+    readonly runs: ReadonlyArray<WorkflowRun>;
+    readonly questions: ReadonlyArray<WorkflowQuestion>;
+    /** Runs this session started from this composer. */
+    readonly startedRunIds?: ReadonlySet<string>;
+  },
+): ReadonlyArray<ThreadWorkflowTransition> {
+  const transitions: ThreadWorkflowTransition[] = [];
+  for (const run of input.runs) {
+    const seen = previous?.get(run.runId);
+    if (seen === undefined) {
+      if (input.startedRunIds?.has(run.runId) !== true) continue;
+      const announced = unseenStartedTransition(run, input.questions);
+      if (announced !== null) transitions.push(announced);
+      continue;
+    }
+    const open = input.questions.filter((question) => question.runId === run.runId);
+    const added = open.find((question) => !seen.questionKeys.includes(questionKey(question)));
+    if (added !== undefined) {
+      transitions.push(transitionFor(run, "question", added, null));
+      continue;
+    }
+    if (run.status === seen.status) continue;
+    if (run.status === "paused") {
+      transitions.push(transitionFor(run, "paused", null, null));
+      continue;
+    }
+    if (ENDED_STATUSES.has(run.status)) {
+      transitions.push(transitionFor(run, "ended", null, run.status));
+    }
+  }
+  return transitions;
+}
+
+/** The look to keep for the next frame, so a later change is told from a first sight. */
+export function threadWorkflowSeen(input: {
+  readonly runs: ReadonlyArray<WorkflowRun>;
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+}): ReadonlyMap<string, ThreadWorkflowSeen> {
+  const seen = new Map<string, ThreadWorkflowSeen>();
+  for (const run of input.runs) {
+    seen.set(run.runId, {
+      status: run.status,
+      questionKeys: input.questions
+        .filter((question) => question.runId === run.runId)
+        .map(questionKey),
+    });
+  }
+  return seen;
+}
+
+/** The word a toast uses for how a run ended. */
+export function endedStatusWord(status: string | null, resolve: MessageResolver = m): string {
+  if (status === "completed") return resolve(msg("finished"));
+  if (status === "stopped") return resolve(msg("stopped"));
+  if (status === "cancelled") return resolve(msg("cancelled"));
+  if (status === "skipped") return resolve(msg("skipped"));
+  return resolve(msg("ended"));
+}

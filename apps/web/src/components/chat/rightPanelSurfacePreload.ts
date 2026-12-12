@@ -16,6 +16,11 @@ export const loadThreadPullRequestsPanel = () =>
     default: module.ThreadPullRequestsPanel,
   }));
 
+export const loadThreadWorkflowRunPanel = () =>
+  import("../workflows/ThreadWorkflowRunPanel").then((module) => ({
+    default: module.ThreadWorkflowRunPanel,
+  }));
+
 export function preloadPullRequestDetailPanel(): void {
   preloadChunk(loadPullRequestDetailPanel);
 }
@@ -28,6 +33,10 @@ export function preloadThreadPullRequestsPanel(): void {
   preloadChunk(loadThreadPullRequestsPanel);
 }
 
+function preloadThreadWorkflowRunPanel(): void {
+  preloadChunk(loadThreadWorkflowRunPanel);
+}
+
 export function preloadRightPanelSurface(kind: RightPanelSurface["kind"]): void {
   switch (kind) {
     case "pull-request":
@@ -38,6 +47,9 @@ export function preloadRightPanelSurface(kind: RightPanelSurface["kind"]): void 
       return;
     case "pull-requests":
       preloadThreadPullRequestsPanel();
+      return;
+    case "workflow-run":
+      preloadThreadWorkflowRunPanel();
       return;
     default:
       return;

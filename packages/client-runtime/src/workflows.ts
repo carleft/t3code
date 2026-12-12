@@ -10,6 +10,7 @@ import {
   type WorkflowRun,
   type WorkflowRunDetail,
   type WorkflowRunReference,
+  type WorkflowRunsAbout,
   type WorkflowRunsSnapshot,
   type WorkflowRunSubject,
   type WorkflowStep,
@@ -119,6 +120,45 @@ export function withWorkflowRun(
     runs: [...snapshot.runs, detail.run],
     questions: [...snapshot.questions, ...(detail.questions ?? [])],
   };
+}
+
+const workflowQuestionIdentity = (question: WorkflowQuestion) =>
+  `${question.runId}\0${question.name}`;
+
+/**
+ * Runs of `threadId` from the live list, filled in with `about` for runs that list has dropped.
+ * A run present in the live list keeps that copy, and only the questions the live list still
+ * has open. A run only `about` knows keeps the questions `about` reported.
+ */
+export function mergeThreadWorkflowRuns(
+  liveSnapshot: WorkflowRunsSnapshot | undefined,
+  about: WorkflowRunsAbout | undefined,
+  threadId: string,
+): {
+  readonly runs: ReadonlyArray<WorkflowRun>;
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+} {
+  const liveRuns = (liveSnapshot?.runs ?? []).filter(
+    (run) => run.subject?.kind === "thread" && run.subject.key === threadId,
+  );
+  const byId = new Map<string, WorkflowRun>();
+  for (const run of about?.runs ?? []) byId.set(run.runId, run);
+  for (const run of liveRuns) byId.set(run.runId, run);
+  const runs = [...byId.values()].sort(
+    (left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt) || right.runId.localeCompare(left.runId),
+  );
+  const liveIds = new Set(liveRuns.map((run) => run.runId));
+  const questions = new Map<string, WorkflowQuestion>();
+  for (const question of about?.questions ?? []) {
+    if (!byId.has(question.runId) || liveIds.has(question.runId)) continue;
+    questions.set(workflowQuestionIdentity(question), question);
+  }
+  for (const question of liveSnapshot?.questions ?? []) {
+    if (!liveIds.has(question.runId)) continue;
+    questions.set(workflowQuestionIdentity(question), question);
+  }
+  return { runs, questions: [...questions.values()] };
 }
 
 /** The runs `node` invoked: the detail reaches past the list's window, and the list's copies are live. */
