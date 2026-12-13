@@ -559,6 +559,11 @@ export const layer: Layer.Layer<
             Effect.map((current) => current.worktreePath !== input.worktreePath),
             Effect.catchCause(() => Effect.succeed(false)),
           ),
+        hasWorkflowLaunchCompleted: () =>
+          projectionStore.getRun(input.threadId, input.runId).pipe(
+            Effect.map((run) => run?.workflowLaunchCompleted !== undefined),
+            Effect.catchCause(() => Effect.succeed(false)),
+          ),
         loadUnsettledWork: (threadId: ThreadId, nodeIds: ReadonlyArray<NodeId>) =>
           projectionStore
             .getThreadRecords(threadId, ["subagents", "nodes", "turnItems"], {
@@ -3339,6 +3344,7 @@ export const layer: Layer.Layer<
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         loadRunInterruptReason: runControls.loadRunInterruptReason,
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
+        hasWorkflowLaunchCompleted: runControls.hasWorkflowLaunchCompleted,
         loadDroppedInlineHandoffs: () =>
           inlineDeliveryLock.withPermits(1)(
             Effect.sync(() => {

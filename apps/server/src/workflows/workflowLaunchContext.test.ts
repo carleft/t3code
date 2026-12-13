@@ -36,6 +36,12 @@ describe("renderWorkflowLaunchContext", () => {
     expect(text).toContain('action: "start"');
     expect(text).toContain("tool_search");
     expect(text).toContain("<thread_workflow_context>");
+    expect(text).toContain("You are the controller");
+    expect(text).toContain("does not call start");
+    expect(text).toContain("directPlan");
+    expect(text).toContain("planTier");
+    expect(text).toContain("Do not put a model");
+    expect(text).toContain("Do not write a closing reply");
   });
 
   it("escapes a closing tag in the workflow name or schema", () => {
@@ -54,7 +60,7 @@ describe("renderWorkflowLaunchContext", () => {
     expect(rendered(undefined)).toContain("could not describe the payload schema");
     const huge = rendered({ blob: "x".repeat(20_000) });
     expect(huge).toContain("payload schema truncated");
-    const schema = huge.slice(huge.indexOf("Payload schema"), huge.indexOf("Build input"));
+    const schema = huge.slice(huge.indexOf("Payload schema"), huge.indexOf("You may research"));
     expect(schema.length).toBeLessThan(13_000);
   });
 });

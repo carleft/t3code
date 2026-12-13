@@ -1784,9 +1784,8 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        if (workflowLaunch !== null) {
-          setWorkflowLaunch(composerDraftTarget, null);
-        }
+        // The switch stays through a discussion turn. It turns off once a run of this
+        // workflow actually starts, which ChatView watches on the thread's workflow list.
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

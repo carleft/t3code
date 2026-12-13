@@ -93,6 +93,19 @@ type ProviderTerminalEvent = Extract<
   { readonly type: "turn.terminal" }
 >;
 
+/**
+ * An interrupted turn that finished its ask completes with no stop reason, so no warning
+ * notice is written. A provider that reports the same ending as cancelled is settled the
+ * same way. A failed turn is returned unchanged.
+ */
+export function rootTerminalSettledAsCompleted(
+  terminal: ProviderTerminalEvent,
+): ProviderTerminalEvent {
+  if (terminal.status !== "interrupted" && terminal.status !== "cancelled") return terminal;
+  const { reason: _reason, ...withoutReason } = terminal;
+  return { ...withoutReason, status: "completed" };
+}
+
 function isTerminalProviderTurnStatus(status: OrchestrationV2ProviderTurn["status"]): boolean {
   return (
     status === "completed" ||
@@ -672,6 +685,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
+  readonly hasWorkflowLaunchCompleted?: () => Effect.Effect<boolean, never>;
   /** Restores inline context handoffs if the provider drops this turn's prompt before persisting it. */
   readonly loadDroppedInlineHandoffs?: () => Effect.Effect<
     ReadonlyArray<OrchestrationV2ContextHandoff>,
@@ -1323,6 +1337,11 @@ export const layer: Layer.Layer<
             ? Effect.succeed(false)
             : input.hasWorkspaceMoved(),
         );
+        const workflowLaunchCompleted = Effect.suspend(() =>
+          input.hasWorkflowLaunchCompleted === undefined
+            ? Effect.succeed(false)
+            : input.hasWorkflowLaunchCompleted(),
+        );
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           terminal: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
@@ -1381,12 +1400,18 @@ export const layer: Layer.Layer<
                 ),
               ),
           );
-          // A workspace handoff detaches the session and stops the turn that asked
-          // for it: the run completes, while its native subagents still settle
-          // as interrupted. The completed write refuses in the same transaction
-          // as a stored Stop request, so a racing Stop stays authoritative.
-          const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
-          if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
+          // Handoff completes an interrupt. A launch also completes a cancelled report.
+          // Failed stays failed. Subagents keep the original terminal. A stored Stop
+          // wins: the completed write is refused in that same transaction.
+          const handedOff = yield* workspaceHandedOff;
+          const launchCompleted = yield* workflowLaunchCompleted;
+          const completeOnInterrupt =
+            (terminal.status === "interrupted" && (handedOff || launchCompleted)) ||
+            (terminal.status === "cancelled" && launchCompleted);
+          if (
+            !completeOnInterrupt ||
+            !(yield* writeTerminal(rootTerminalSettledAsCompleted(terminal)))
+          ) {
             yield* writeTerminal(terminal);
           }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {

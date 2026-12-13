@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
+import { CommandId, OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
@@ -97,6 +97,44 @@ const workflowStartGrant = Effect.fn("WorkflowHandlers.workflowStartGrant")(func
   });
 });
 
+const recordWorkflowLaunchCompletion = Effect.fn("WorkflowHandlers.recordWorkflowLaunchCompletion")(
+  function* (input: {
+    readonly scope: McpInvocationContext.McpInvocationScope;
+    readonly name: string;
+    readonly idempotencyKey: string;
+    readonly workflowRunId: string;
+    readonly subject: string | undefined;
+  }) {
+    const thread = input.scope.thread;
+    if (thread === undefined || thread.subagent === true) return;
+    if (input.subject !== undefined && input.subject !== thread.threadId) return;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const records = yield* threads.getThreadRecords(thread.threadId, ["runs"]);
+    const run = records.runs.find((candidate) => {
+      const launch = candidate.workflowLaunch;
+      return (
+        candidate.status === "running" &&
+        launch !== undefined &&
+        launch.workflow === input.name &&
+        (launch.idempotencyKey === undefined || launch.idempotencyKey === input.idempotencyKey) &&
+        candidate.workflowLaunchCompleted === undefined
+      );
+    });
+    if (run === undefined) return;
+    yield* threads.dispatch({
+      type: "run.workflow-launch.complete",
+      commandId: CommandId.make(
+        `command:workflow-launch-complete:${run.id}:${input.workflowRunId}`,
+      ),
+      threadId: thread.threadId,
+      runId: run.id,
+      workflow: input.name,
+      idempotencyKey: input.idempotencyKey,
+      workflowRunId: input.workflowRunId,
+    });
+  },
+);
+
 export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
   t3_workflow: McpToolAccess.either(
     (input) => isRead(input.action),
@@ -151,13 +189,27 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             const name = yield* required(input.workflow, "workflow");
             const idempotencyKey = yield* required(input.idempotencyKey, "idempotencyKey");
             const subject = yield* subjectForStart(input.subject, scope);
-            const { runId } = yield* workflows
+            const { runId: workflowRunId } = yield* workflows
               .start(name, input.input === undefined ? {} : input.input, {
                 idempotencyKey,
                 ...(subject === undefined ? {} : { subject }),
               })
               .pipe(Effect.mapError(refused));
-            return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+            yield* recordWorkflowLaunchCompletion({
+              scope,
+              name,
+              idempotencyKey,
+              workflowRunId,
+              subject: input.subject,
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("workflow launch completion was not recorded", {
+                  threadId: scope.thread?.threadId,
+                  cause,
+                }),
+              ),
+            );
+            return yield* workflows.get(workflowRunId).pipe(Effect.mapError(refused));
           }
           if (input.action === "signal") {
             const value = yield* required(input.value, "value");

@@ -286,6 +286,24 @@ export const layerExecutor: Layer.Layer<
             );
           case "provider-turn.interrupt": {
             const request = effect.request;
+            if (request.softComplete !== undefined) {
+              return providerTurnControl
+                .interrupt({
+                  threadId: effect.threadId,
+                  providerSessionId: request.providerSessionId,
+                  providerThreadId: request.providerThreadId,
+                  providerTurnId: request.providerTurnId,
+                  softComplete: request.softComplete,
+                })
+                .pipe(
+                  Effect.catch((cause) =>
+                    Effect.logInfo("workflow launch ended without interrupting the provider turn", {
+                      effectId: effect.id,
+                      cause,
+                    }),
+                  ),
+                );
+            }
             return providerTurnControl
               .interrupt({
                 threadId: effect.threadId,

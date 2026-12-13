@@ -173,9 +173,12 @@ function namesFromResult(result: WorkflowStep["result"]): ReadonlyArray<string> 
   return names;
 }
 
-function namesFromPhase(steps: ReadonlyArray<Pick<WorkflowStep, "name">>): ReadonlyArray<string> {
-  if (steps.length === 0) return [];
-  const names = steps.map((step) => step.name);
+function namesFromPhase(
+  steps: ReadonlyArray<Pick<WorkflowStep, "name">>,
+  questions: ReadonlyArray<{ readonly name: string }> = [],
+): ReadonlyArray<string> {
+  const names = [...steps.map((step) => step.name), ...questions.map((question) => question.name)];
+  if (names.length === 0) return [];
   const latest = names[names.length - 1] ?? "";
   const has = (match: (name: string) => boolean) => names.some(match);
   if (latest.startsWith("fix")) return ["review"];
@@ -213,7 +216,11 @@ export function inferUpcomingWorkflowSteps(input: {
     const upcoming = takeUpcoming(namesFromResult(step.result), existing, allowReview);
     if (upcoming.length > 0) return upcoming;
   }
-  const fromPhase = takeUpcoming(namesFromPhase(input.steps), existing, allowReview);
+  const fromPhase = takeUpcoming(
+    namesFromPhase(input.steps, input.questions),
+    existing,
+    allowReview,
+  );
   if (fromPhase.length > 0) return fromPhase;
   if (input.steps.length === 0) {
     const seeded = takeUpcoming(namesFromWorkflow(input.run.workflow), existing, allowReview);

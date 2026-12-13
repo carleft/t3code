@@ -64,7 +64,7 @@ const GUIDANCE = [
   "How to use it:",
   '- Answer a question about this workflow from this snapshot. For the detail behind a step, read its agent thread with t3_thread_read({threadId:"<step threadId>",view:"activity"}).',
   "- The person answers an open question in the approval card in this conversation. Draft the choice and the reason for them, and leave the answer to them.",
-  "- When Workflows is on, t3_workflow can list and read these runs. If it is not listed yet, load it with tool_search or ToolSearch. Start a new run only when this turn includes a workflow_launch_request. If that workflow already has a run in progress and the person is asking about progress or an approval card, answer from this snapshot and do not start another.",
+  "- When Workflows is on, you are the controller: research read-only, judge simple or complex, and clarify with the person before any start. t3_workflow can list and read these runs. If it is not listed yet, load it with tool_search or ToolSearch. Start a run only when this turn includes a workflow_launch_request, the plan is clear, and the person wants the work to begin. Pass the plan and its tier, never a model or agent id. If that workflow already has a run in progress, answer from this snapshot and do not start another.",
   '- Call signal, resume, or cancel only when the person clearly asks and this thread is allowed to. Otherwise use the CLI: t3 workflow signal --run <runId> --wait <name> \'{"choice":"..."}\', or t3 workflow resume --run <runId>, or t3 workflow cancel --run <runId>.',
 ].join("\n");
 

@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -268,11 +268,17 @@ const grantScope = {
 const threadsWithRun = (
   shell: Parameters<typeof McpToolAccessTestkit.liveThreadShell>[1],
   runs: ReadonlyArray<unknown>,
+  dispatched: Array<unknown> = [],
 ) =>
   Layer.mock(ThreadManagement.ThreadManagementService)({
     getThreadShell: (threadId) =>
       Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId, shell)),
     getThreadRecords: () => Effect.succeed({ runs } as never),
+    dispatch: (command) =>
+      Effect.sync(() => {
+        dispatched.push(command);
+        return { sequence: dispatched.length, storedEvents: [] };
+      }),
   });
 
 it.effect("a thread start binds that thread when no subject is given", () =>
@@ -292,6 +298,7 @@ it.effect("a thread start binds that thread when no subject is given", () =>
             get: () => Effect.succeed(emptyRun),
           },
           grantScope,
+          threadsWithRun({}, []),
         ),
       ),
     );
@@ -401,5 +408,202 @@ it.effect("a thread signal is answered as that thread", () =>
       ),
     );
     expect(named).toEqual(["thread thread:grant"]);
+  }),
+);
+
+const launchRunId = RunId.make("run:launch-turn");
+const launchRun = {
+  id: launchRunId,
+  status: "running",
+  workflowLaunch: { workflow: "review", idempotencyKey: "key-1" },
+};
+
+it.effect("a matching workflow start ends the launch turn for full access and default mode", () =>
+  Effect.gen(function* () {
+    const workflows = {
+      start: () => Effect.succeed({ runId: "wf-1" }),
+      get: () => Effect.succeed(emptyRun),
+    };
+    const expected = {
+      type: "run.workflow-launch.complete",
+      commandId: CommandId.make(`command:workflow-launch-complete:${launchRunId}:wf-1`),
+      threadId: grantThread.threadId,
+      runId: launchRunId,
+      workflow: "review",
+      idempotencyKey: "key-1",
+      workflowRunId: "wf-1",
+    };
+    const fullAccessDispatched: Array<unknown> = [];
+    const granted = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          workflows,
+          { thread: grantThread, workflows: true },
+          threadsWithRun(
+            { runtimeMode: "full-access", interactionMode: "default" },
+            [launchRun],
+            fullAccessDispatched,
+          ),
+        ),
+      ),
+    );
+    expect(granted).toEqual({ steps: [], references: [] });
+    expect(fullAccessDispatched).toEqual([expected]);
+
+    const defaultDispatched: Array<unknown> = [];
+    const started = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          workflows,
+          grantScope,
+          threadsWithRun(
+            { runtimeMode: "auto", interactionMode: "default" },
+            [launchRun],
+            defaultDispatched,
+          ),
+        ),
+      ),
+    );
+    expect(started).toEqual({ steps: [], references: [] });
+    expect(defaultDispatched).toEqual([expected]);
+
+    const omittedKey: Array<unknown> = [];
+    const omitted = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          workflows,
+          { thread: grantThread, workflows: true },
+          threadsWithRun(
+            { runtimeMode: "full-access" },
+            [{ ...launchRun, workflowLaunch: { workflow: "review" } }],
+            omittedKey,
+          ),
+        ),
+      ),
+    );
+    expect(omitted).toEqual({ steps: [], references: [] });
+    expect(omittedKey).toEqual([expected]);
+  }),
+);
+
+it.effect("a workflow start does not end the turn when it is not this launch", () =>
+  Effect.gen(function* () {
+    const dispatched: Array<unknown> = [];
+    const threads = (
+      runs: ReadonlyArray<unknown>,
+      scope: Parameters<typeof handlersWith>[1] = { thread: grantThread, workflows: true },
+    ) =>
+      handlersWith(
+        {
+          start: () => Effect.succeed({ runId: "wf-1" }),
+          get: () => Effect.succeed(emptyRun),
+        },
+        scope,
+        threadsWithRun({ runtimeMode: "full-access" }, runs, dispatched),
+      );
+    const mismatched = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "other",
+    }).pipe(Effect.provide(threads([launchRun])));
+    expect(mismatched).toEqual({ steps: [], references: [] });
+
+    const elsewhere = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+      subject: "thread:other",
+    }).pipe(Effect.provide(threads([launchRun])));
+    expect(elsewhere).toEqual({ steps: [], references: [] });
+
+    const subagent = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        threads([launchRun], { thread: { ...grantThread, subagent: true }, workflows: true }),
+      ),
+    );
+    expect(subagent).toEqual({ steps: [], references: [] });
+
+    const finished = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        threads([
+          {
+            ...launchRun,
+            workflowLaunchCompleted: {
+              workflowRunId: "wf-0",
+              workflow: "review",
+              completedAt: "2026-01-01T00:00:00.000Z",
+            },
+          },
+        ]),
+      ),
+    );
+    expect(finished).toEqual({ steps: [], references: [] });
+    expect(dispatched).toEqual([]);
+
+    const failed = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          {
+            start: () =>
+              Effect.fail(new Workflows.WorkflowNotRegisteredError({ workflow: "review" })),
+          },
+          { thread: grantThread, workflows: true },
+          threadsWithRun({ runtimeMode: "full-access" }, [launchRun], dispatched),
+        ),
+      ),
+    );
+    expect(failed).toMatchObject({ code: "invalid_request" });
+    expect(dispatched).toEqual([]);
+  }),
+);
+
+it.effect("a failed completion dispatch still returns the started workflow", () =>
+  Effect.gen(function* () {
+    const result = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          {
+            start: () => Effect.succeed({ runId: "wf-1" }),
+            get: () => Effect.succeed(emptyRun),
+          },
+          { thread: grantThread, workflows: true },
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (threadId) =>
+              Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
+            getThreadRecords: () => Effect.succeed({ runs: [launchRun] } as never),
+            dispatch: () => Effect.die("dispatch failed"),
+          }),
+        ),
+      ),
+    );
+    expect(result).toEqual({ steps: [], references: [] });
   }),
 );

@@ -927,6 +927,15 @@ export const OrchestrationV2WorkflowLaunch = Schema.Struct({
 });
 export type OrchestrationV2WorkflowLaunch = typeof OrchestrationV2WorkflowLaunch.Type;
 
+/** The turn's workflow start succeeded, so the run can finish without another model turn. */
+export const OrchestrationV2WorkflowLaunchCompleted = Schema.Struct({
+  workflowRunId: TrimmedNonEmptyString,
+  workflow: TrimmedNonEmptyString,
+  completedAt: IsoDateTime,
+});
+export type OrchestrationV2WorkflowLaunchCompleted =
+  typeof OrchestrationV2WorkflowLaunchCompleted.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -975,6 +984,11 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  /**
+   * Its own field, written by its own event: lifecycle writers hold a copy of the run from when
+   * the turn started, and their updates must not clear a launch that already completed.
+   */
+  workflowLaunchCompleted: Schema.optional(OrchestrationV2WorkflowLaunchCompleted),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -983,6 +997,13 @@ export const OrchestrationV2RunOutputSubmitted = Schema.Struct({
   output: OrchestrationV2RunOutput,
 });
 export type OrchestrationV2RunOutputSubmitted = typeof OrchestrationV2RunOutputSubmitted.Type;
+
+export const OrchestrationV2RunWorkflowLaunchCompleted = Schema.Struct({
+  runId: RunId,
+  workflowLaunchCompleted: OrchestrationV2WorkflowLaunchCompleted,
+});
+export type OrchestrationV2RunWorkflowLaunchCompleted =
+  typeof OrchestrationV2RunWorkflowLaunchCompleted.Type;
 
 export function orchestrationV2RunWorkStartedAt(
   run: Pick<OrchestrationV2Run, "workStartedAt" | "startedAt" | "requestedAt">,
@@ -2491,6 +2512,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.workflow-launch-completed"),
+    payload: OrchestrationV2RunWorkflowLaunchCompleted,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("run-attempt.created"),
     payload: OrchestrationV2RunAttempt,
   }),
@@ -3608,6 +3634,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.workflow-launch-completed"),
+    payload: OrchestrationV2RunWorkflowLaunchCompleted,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("run-attempt.created"),
     payload: OrchestrationV2RunAttemptJson,
   }),
@@ -4278,6 +4309,15 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     value: Schema.Json,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("run.workflow-launch.complete"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    workflow: TrimmedNonEmptyString,
+    idempotencyKey: TrimmedNonEmptyString,
+    workflowRunId: TrimmedNonEmptyString,
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({

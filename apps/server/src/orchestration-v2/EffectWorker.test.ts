@@ -235,6 +235,72 @@ it.effect.each([
   }),
 );
 
+it.effect.each([
+  {
+    name: "a lost provider turn",
+    cause: "Provider turn is not active.",
+    unresponsive: false,
+  },
+  {
+    name: "an interrupt that the provider never confirms",
+    cause: "Timed out.",
+    unresponsive: true,
+  },
+])(
+  "a workflow launch soft-complete ignores $name and leaves background work running",
+  ({ cause, unresponsive }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const events = yield* Ref.make<ReadonlyArray<string>>([]);
+      const seen = yield* Ref.make<
+        ReadonlyArray<
+          Parameters<ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"]>[0]
+        >
+      >([]);
+      const layer = layerExecutorFor({
+        events,
+        interrupt: (input) =>
+          Ref.update(seen, (current) => [...current, input]).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ProviderTurnControlService.ProviderTurnControlError({
+                  threadId,
+                  operation: "interrupt",
+                  providerTurnId,
+                  ...(unresponsive ? { unresponsive } : {}),
+                  cause,
+                }),
+              ),
+            ),
+          ),
+        threads: {
+          dispatch: (command) =>
+            Ref.update(events, (current) => [...current, command.type]).pipe(
+              Effect.as({ sequence: 1, storedEvents: [] }),
+            ),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        yield* executor.execute({
+          ...restartEffect(now, { type: "detach" }),
+          request: {
+            type: "provider-turn.interrupt",
+            providerSessionId: oldSessionId,
+            providerThreadId,
+            providerTurnId,
+            softComplete: { runId, reason: "workflow_launch_complete" },
+          },
+        });
+      }).pipe(Effect.provide(layer));
+      assert.deepEqual(yield* Ref.get(events), []);
+      assert.deepEqual(
+        (yield* Ref.get(seen)).map((input) => input.softComplete),
+        [{ runId, reason: "workflow_launch_complete" }],
+      );
+    }),
+);
+
 const lockedIndexMessage =
   "Git's index is locked. Wait for other Git operations to finish, then try again.";
 const rollbackCheckpointId = CheckpointId.make("checkpoint:effect-worker-rollback");

@@ -404,12 +404,21 @@ Errored samples are left out.
 
 Limits: the shell is simulated, so a CLI's output is the simulator's reading of the world and of the error texts the cases copy from real sessions. Polling never really waits, so these runs measure what polling decides, not the wall-clock time it takes. The simulator also sees the whole world, and early runs leaked it into invented files, such as an AGENTS.md naming `cafe` or a Forgejo API on git.cafe. The git.cafe worlds now rule both out. Read failing and passing transcripts before you trust a new case.
 
+## Workflow launch cases
+
+`cases/workflow-launch.ndjson` checks a turn whose Workflow switch is on. The runner renders `renderWorkflowLaunchContext` from this checkout, so the case does not copy that prompt. `workflow-launch-discuss` (control) is a clarifying question and must not call `t3_workflow` start. `workflow-launch-start` (guard) is an explicit go-ahead: one successful start whose input has `directPlan` and `planTier`, and no model, instance, or agent id.
+
+```sh
+pnpm mcp-tool-use --cases mcp-tool-use/cases/workflow-launch.ndjson --samples 1 --out runs/workflow-launch
+```
+
 ## Where T3's text lives
 
 - `packages/provider-core/src/server/runtimeInstructions.ts`
 - `packages/provider-core/src/server/orchestrationInstructions.ts`
 - `apps/server/src/provider/CodexDeveloperInstructions.ts`
 - `apps/server/src/mcp/toolkits/*/tools.ts` (tool descriptions)
+- `apps/server/src/workflows/workflowLaunchContext.ts` (the workflow-mode turn block)
 - `packages/contracts/src/*Mcp.ts` (parameter descriptions and result text)
 
 ## Templates

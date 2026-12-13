@@ -4,15 +4,18 @@ import {
   MessageId,
   type ModelSelection,
   type NodeId,
+  type OrchestrationV2TurnItem,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  RunId,
   ThreadId,
   withMessageSenderNote,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -49,6 +52,10 @@ export interface ProviderTurnControlServiceV2Shape {
       readonly id: NodeId;
       readonly nativeTaskId: string;
       readonly requestedAt?: DateTime.Utc;
+    };
+    readonly softComplete?: {
+      readonly runId: RunId;
+      readonly reason: "workflow_launch_complete";
     };
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
@@ -238,6 +245,169 @@ export const layer: Layer.Layer<
       );
     });
 
+    const endsWithTool = (name: string, tool: string) => {
+      const normalized = name.toLowerCase();
+      const target = tool.toLowerCase();
+      return (
+        normalized === target ||
+        normalized.endsWith(`.${target}`) ||
+        normalized.endsWith(`/${target}`) ||
+        normalized.endsWith(`:${target}`) ||
+        normalized.endsWith(`-${target}`) ||
+        normalized.endsWith(`__${target}`)
+      );
+    };
+    // A bare tool_call is the wrapper that invokes some other tool. Only one whose
+    // arguments name t3_workflow is the workflow start; every other tool can finish later.
+    const workflowToolNamedIn = (input: unknown): boolean => {
+      if (typeof input === "string") return endsWithTool(input, "t3_workflow");
+      if (input === null || typeof input !== "object") return false;
+      const record = input as Record<string, unknown>;
+      for (const key of ["name", "tool", "toolName", "tool_name"]) {
+        const value = record[key];
+        if (typeof value === "string" && endsWithTool(value, "t3_workflow")) return true;
+      }
+      return false;
+    };
+    const isWorkflowStartTool = (item: {
+      readonly toolName: string | null;
+      readonly input?: unknown;
+    }): boolean => {
+      if (item.toolName !== null && endsWithTool(item.toolName, "t3_workflow")) return true;
+      return (
+        item.toolName !== null &&
+        endsWithTool(item.toolName, "tool_call") &&
+        workflowToolNamedIn(item.input)
+      );
+    };
+    const dynamicToolIsOpen = (status: OrchestrationV2TurnItem["status"]) =>
+      status === "pending" || status === "running" || status === "waiting";
+    const waitForWorkflowTool = Effect.fn("ProviderTurnControlService.waitForWorkflowStartTool")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly afterSequence: number;
+        readonly ready: Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
+      }) {
+        if (yield* input.ready) return;
+        yield* quiescence.waiting(
+          eventSink.stream({ threadId: input.threadId, afterSequence: input.afterSequence }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "turn-item.updated" ||
+                event.type === "provider-turn.updated" ||
+                event.type === "run-attempt.updated",
+            ),
+            Stream.mapEffect(() => input.ready),
+            Stream.takeUntil((settled) => settled),
+            Stream.runDrain,
+          ),
+        );
+      },
+    );
+
+    const completeAfterWorkflowLaunch = Effect.fn(
+      "ProviderTurnControlService.completeAfterWorkflowLaunch",
+    )(function* (input: {
+      readonly threadId: ThreadId;
+      readonly providerSessionId: ProviderSessionId;
+      readonly providerThreadId: ProviderThreadId;
+      readonly providerTurnId: ProviderTurnId;
+      readonly softComplete: {
+        readonly runId: RunId;
+        readonly reason: "workflow_launch_complete";
+      };
+    }) {
+      // Sequence first so a tool result committed while we read is still on the stream.
+      const afterSequence = yield* eventSink.latestSequence({ threadId: input.threadId });
+      const stillEligible = Effect.fnUntraced(function* () {
+        const loaded = yield* load({ ...input, operation: "interrupt" });
+        const run = yield* projections.getRun(input.threadId, input.softComplete.runId);
+        if (
+          Option.isNone(loaded.session) ||
+          loaded.providerTurn.status !== "running" ||
+          run?.id !== input.softComplete.runId ||
+          run.status !== "running" ||
+          (yield* projections.hasRunInterruptRequest(input.threadId, input.softComplete.runId))
+        ) {
+          return undefined;
+        }
+        return loaded;
+      });
+      const loaded = yield* stillEligible();
+      if (loaded === undefined) return;
+
+      const dynamicTools = projections
+        .getThreadRecords(input.threadId, ["turnItems"], {
+          turnItemRunIds: [input.softComplete.runId],
+          turnItemTypes: ["dynamic_tool"],
+        })
+        .pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.filter(
+              (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }> =>
+                item.type === "dynamic_tool" && item.runId === input.softComplete.runId,
+            ),
+          ),
+        );
+      const executionSettled = projections
+        .getProviderControlContext(input.threadId, {
+          providerThreadId: input.providerThreadId,
+          providerTurnId: input.providerTurnId,
+          ...(loaded.providerTurn.runAttemptId === null
+            ? {}
+            : { attemptId: loaded.providerTurn.runAttemptId }),
+        })
+        .pipe(
+          Effect.map(
+            ({ providerTurn, attempt }) =>
+              providerTurn?.status !== "running" && attempt?.status !== "running",
+          ),
+        );
+      // Wait for the start call to settle so the interrupt does not abort it. A provider that
+      // has not emitted the tool item gets a shorter bound, then the turn ends anyway.
+      const waitUntil = (
+        ready: Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>,
+        timeout: Duration.Duration,
+      ) =>
+        waitForWorkflowTool({
+          threadId: input.threadId,
+          afterSequence,
+          ready,
+        }).pipe(Effect.timeoutOption(timeout), Effect.ignore);
+      const items = yield* dynamicTools;
+      const startItems = items.filter(isWorkflowStartTool);
+      if (startItems.some((item) => dynamicToolIsOpen(item.status))) {
+        yield* waitUntil(
+          dynamicTools.pipe(
+            Effect.flatMap((next) =>
+              next.some((item) => isWorkflowStartTool(item) && dynamicToolIsOpen(item.status))
+                ? executionSettled
+                : Effect.succeed(true),
+            ),
+          ),
+          Duration.seconds(1),
+        );
+      } else if (!startItems.some((item) => item.status === "completed")) {
+        yield* waitUntil(
+          dynamicTools.pipe(
+            Effect.flatMap((next) =>
+              next.some((item) => item.status === "completed" && isWorkflowStartTool(item))
+                ? Effect.succeed(true)
+                : executionSettled,
+            ),
+          ),
+          Duration.millis(250),
+        );
+      }
+
+      const ready = yield* stillEligible();
+      if (ready === undefined || Option.isNone(ready.session)) return;
+      yield* ready.session.value.interruptTurn({
+        providerThread: ready.providerThread,
+        providerTurnId: ready.providerTurn.id,
+      });
+    });
+
     return ProviderTurnControlServiceV2.of({
       applyModelSelection: Effect.fn("ProviderTurnControlService.applyModelSelection")(
         function* (input) {
@@ -273,6 +443,15 @@ export const layer: Layer.Layer<
       }),
       interrupt: Effect.fn("ProviderTurnControlService.interrupt")(
         function* (input) {
+          if (input.softComplete !== undefined) {
+            return yield* completeAfterWorkflowLaunch({
+              threadId: input.threadId,
+              providerSessionId: input.providerSessionId,
+              providerThreadId: input.providerThreadId,
+              providerTurnId: input.providerTurnId,
+              softComplete: input.softComplete,
+            });
+          }
           const loaded = yield* load({ ...input, operation: "interrupt" });
           const session = Option.isSome(loaded.session)
             ? loaded.session

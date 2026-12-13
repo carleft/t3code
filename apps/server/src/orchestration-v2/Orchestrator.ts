@@ -775,6 +775,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "subagent.stop":
     case "run.interrupt":
     case "run.output.submit":
+    case "run.workflow-launch.complete":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
     case "queue.resume":
@@ -13910,6 +13911,113 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const dispatchRunWorkflowLaunchComplete = Effect.fn(
+    "Orchestrator.dispatchRunWorkflowLaunchComplete",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "run.workflow-launch.complete" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const projection = yield* loadProjectionForCommand(command, [
+      "runs",
+      "providerThreads",
+      "attempts",
+      "providerTurns",
+    ]);
+    if (projection.thread.deletedAt !== null || projection.thread.archivedAt !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          projection.thread.deletedAt !== null
+            ? `Thread ${command.threadId} is deleted.`
+            : `Thread ${command.threadId} is archived.`,
+      });
+    }
+    const run = projection.runs.find((candidate) => candidate.id === command.runId);
+    const launch = run?.workflowLaunch;
+    if (
+      run === undefined ||
+      run.status !== "running" ||
+      launch === undefined ||
+      launch.workflow !== command.workflow ||
+      (launch.idempotencyKey !== undefined && launch.idempotencyKey !== command.idempotencyKey)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Run ${command.runId} is not launching workflow ${command.workflow}.`,
+      });
+    }
+    if (yield* stopReachedRun(command, command.threadId, run.id)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Run ${command.runId} was stopped.`,
+      });
+    }
+    if (run.workflowLaunchCompleted !== undefined) return;
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "run.workflow-launch-completed",
+      threadId: command.threadId,
+      runId: run.id,
+      ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        runId: run.id,
+        workflowLaunchCompleted: {
+          workflowRunId: command.workflowRunId,
+          workflow: command.workflow,
+          completedAt: DateTime.formatIso(now),
+        },
+      },
+    });
+    const providerThread = providerThreadForRun(projection, run);
+    const providerTurn = providerTurnForRun(projection, run);
+    if (
+      providerThread?.providerSessionId == null ||
+      providerTurn === undefined ||
+      providerTurn.status !== "running"
+    ) {
+      return;
+    }
+    const providerSessionId = providerThread.providerSessionId;
+    const sessionOption = yield* providerSessions
+      .get(providerSessionId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    // No live session, or this provider cannot interrupt. Leave the turn to finish:
+    // the launch prompt asks for a short reply, and a soft-complete would have nothing to stop.
+    if (
+      Option.isNone(sessionOption) ||
+      sessionOption.value.providerSession.capabilities.turns.supportsInterrupt !== true
+    ) {
+      return;
+    }
+    yield* Ref.update(effects, (existing) => [
+      ...existing,
+      {
+        id: `effect:${command.commandId}:provider-turn.soft-complete:${providerTurn.id}`,
+        commandId: command.commandId,
+        threadId: command.threadId,
+        request: {
+          type: "provider-turn.interrupt",
+          providerSessionId,
+          providerThreadId: providerThread.id,
+          providerTurnId: providerTurn.id,
+          softComplete: { runId: run.id, reason: "workflow_launch_complete" },
+        },
+      } satisfies PendingOrchestrationEffectV2,
+    ]);
+  });
+
   const dispatchQueuedRunEdit = Effect.fn("Orchestrator.dispatchQueuedRunEdit")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "queued-run.edit" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -18383,6 +18491,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
+        break;
+      case "run.workflow-launch.complete":
+        yield* dispatchRunWorkflowLaunchComplete(command, events, effects);
         break;
       case "checkpoint.rollback":
         yield* dispatchCheckpointRollback(command, events, effects);

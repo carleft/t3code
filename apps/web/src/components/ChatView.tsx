@@ -1988,6 +1988,24 @@ export default function ChatView(props: ChatViewProps) {
     threadId,
     onOpenRun: openWorkflowRunInPanel,
   });
+  const handledStartedWorkflowRuns = useRef(new Set<string>());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the workflow switch stays for discussion and turns off once a run of that workflow starts on this thread
+  useEffect(() => {
+    for (const run of threadWorkflows.runs) {
+      if (!threadWorkflows.startedRunIds.has(run.runId)) continue;
+      if (handledStartedWorkflowRuns.current.has(run.runId)) continue;
+      handledStartedWorkflowRuns.current.add(run.runId);
+      if (workflowLaunch !== null && run.workflow === workflowLaunch.workflow) {
+        setWorkflowLaunch(composerDraftTarget, null);
+      }
+    }
+  }, [
+    threadWorkflows.runs,
+    threadWorkflows.startedRunIds,
+    workflowLaunch,
+    composerDraftTarget,
+    setWorkflowLaunch,
+  ]);
   const isDraftHeroState = resolveDraftHeroState({
     isLocalDraftThread,
     hasTimelineEntries: draftTimelineEntries.length > 0 || threadWorkflows.items.length > 0,

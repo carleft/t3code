@@ -147,6 +147,16 @@ describe("inferUpcomingWorkflowSteps", () => {
     ).toEqual([{ key: "future:next", name: "", generic: true }]);
   });
 
+  it("shows coding and review while an approval is open and no triage step ran", () => {
+    expect(
+      inferUpcomingWorkflowSteps({
+        run: { ...open, workflow: "plan-code-review-grok-codex" },
+        questions: [{ name: "approve-plan-0" }],
+        steps: [],
+      }).map((entry) => entry.name),
+    ).toEqual(["implement", "review"]);
+  });
+
   it("treats plan approval as covering the plan phase", () => {
     expect(
       inferUpcomingWorkflowSteps({

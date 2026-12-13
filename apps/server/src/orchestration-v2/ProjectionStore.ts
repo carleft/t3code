@@ -1197,6 +1197,10 @@ function preserveRunRecordedFields(
       : {}),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     ...(current.output !== undefined ? { output: current.output } : {}),
+    // A launch completion is its own event; a lifecycle write must not drop it.
+    ...(next.workflowLaunchCompleted === undefined && current.workflowLaunchCompleted !== undefined
+      ? { workflowLaunchCompleted: current.workflowLaunchCompleted }
+      : {}),
   };
 }
 
@@ -1333,6 +1337,15 @@ export function applyToProjection(
         ...base,
         runs: base.runs.map((run) =>
           run.id === event.payload.runId ? { ...run, output: event.payload.output } : run,
+        ),
+      };
+    case "run.workflow-launch-completed":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId
+            ? { ...run, workflowLaunchCompleted: event.payload.workflowLaunchCompleted }
+            : run,
         ),
       };
     case "run-attempt.created":
@@ -1587,6 +1600,9 @@ const encodeRestartCancelledBackgroundWork = Schema.encodeEffect(
 );
 const encodeRunOutput = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.output),
+);
+const encodeWorkflowLaunchCompleted = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.workflowLaunchCompleted),
 );
 const encodeRunAttemptPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunAttemptJsonSchema),
@@ -3052,10 +3068,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = ${keepRecordedRunOutput(
                   keepRecordedRunField(
                     keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                      keepRecordedRunField(
+                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                        "$.restartCancelledBackgroundWork",
+                      ),
+                      "$.explicitQueue",
                     ),
-                    "$.explicitQueue",
+                    "$.workflowLaunchCompleted",
                   ),
                 )}
             `;
@@ -3083,6 +3102,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               yield* sql`
               UPDATE orchestration_v2_projection_runs
               SET payload_json = json_set(payload_json, '$.output', json(${outputJson}))
+              WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
+            `;
+              break;
+            }
+            case "run.workflow-launch-completed": {
+              // Only this field changes, so a concurrent lifecycle write is never regressed.
+              const launchJson = yield* encodeWorkflowLaunchCompleted(
+                event.payload.workflowLaunchCompleted,
+              );
+              yield* sql`
+              UPDATE orchestration_v2_projection_runs
+              SET payload_json = json_set(
+                payload_json,
+                '$.workflowLaunchCompleted',
+                json(${launchJson})
+              )
               WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
             `;
               break;

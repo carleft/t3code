@@ -8099,6 +8099,119 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("preserves a workflow launch completion across a stale run update", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const later = DateTime.add(now, { seconds: 1 });
+      const threadId = ThreadId.make("thread:projection-workflow-launch");
+      const projectId = ProjectId.make("project:projection-workflow-launch");
+      const runId = RunId.make("run:projection-workflow-launch");
+      const rootNodeId = NodeId.make("node:projection-workflow-launch");
+      const thread = {
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        id: threadId,
+        projectId,
+        title: "Workflow launch completion",
+        providerInstanceId,
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: threadId,
+        },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      };
+      const run = {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:projection-workflow-launch"),
+        rootNodeId,
+        activeAttemptId: null,
+        status: "running" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+        workflowLaunch: { workflow: "review", idempotencyKey: "key-1" },
+      };
+      const workflowLaunchCompleted = {
+        workflowRunId: "wf-1",
+        workflow: "review",
+        completedAt: "2026-12-13T00:00:00.000Z",
+      };
+      const created = {
+        id: EventId.make("event:projection-workflow-launch:thread"),
+        type: "thread.created" as const,
+        threadId,
+        occurredAt: now,
+        payload: thread,
+      };
+      const started = {
+        id: EventId.make("event:projection-workflow-launch:run"),
+        type: "run.updated" as const,
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerInstanceId,
+        occurredAt: now,
+        payload: run,
+      };
+      const completed = {
+        id: EventId.make("event:projection-workflow-launch:completed"),
+        type: "run.workflow-launch-completed" as const,
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerInstanceId,
+        occurredAt: now,
+        payload: { runId, workflowLaunchCompleted },
+      };
+      const stale = {
+        id: EventId.make("event:projection-workflow-launch:stale"),
+        type: "run.updated" as const,
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerInstanceId,
+        occurredAt: later,
+        payload: { ...run, status: "interrupted" as const, completedAt: later },
+      };
+      yield* projectionStore.apply(created);
+      yield* projectionStore.apply(started);
+      yield* projectionStore.apply(completed);
+      yield* projectionStore.apply(stale);
+      assert.deepEqual(
+        (yield* projectionStore.getThreadProjection(threadId)).runs[0]?.workflowLaunchCompleted,
+        workflowLaunchCompleted,
+      );
+
+      const folded = [started, completed, stale].reduce(
+        (projection, event) => ProjectionStore.applyToProjection(projection, event),
+        ProjectionStore.emptyProjection(created),
+      );
+      assert.deepEqual(folded.runs[0]?.workflowLaunchCompleted, workflowLaunchCompleted);
+    }),
+  );
+
   it.effect.each([
     ["T3 Code's idle compaction", "agent", "server", undefined, true, "/compact"],
     ["compacting on return", "user", "web", "onReturn", true, "/compact"],

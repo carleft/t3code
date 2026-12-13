@@ -69,6 +69,12 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
     subagent: Schema.optional(Schema.Struct({ id: NodeId, nativeTaskId: Schema.String })),
+    softComplete: Schema.optional(
+      Schema.Struct({
+        runId: RunId,
+        reason: Schema.Literal("workflow_launch_complete"),
+      }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-turn.steer"),
