@@ -94,19 +94,87 @@ describe("threadWorkflowNotices", () => {
     expect(reasoned).toMatchObject({ kind: "question", quickChoices: [] });
   });
 
-  it("leaves out a skipped run, a dismissed run and nothing else", () => {
+  it("drops dismissed, acknowledged, cancelled, and skipped runs", () => {
     const notices = threadWorkflowNotices({
       runs: [
         run({ runId: "skipped", status: "skipped" }),
         run({ runId: "mine", status: "skipped" }),
-        run({ runId: "dismissed", status: "completed" }),
-        run({ runId: "kept", status: "completed" }),
+        run({ runId: "cancelled", status: "cancelled", endedAt: "2026-01-01T00:02:00.000Z" }),
+        run({ runId: "dismissed", status: "completed", endedAt: "2026-01-01T00:02:00.000Z" }),
+        run({
+          runId: "acked",
+          status: "completed",
+          updatedAt: "2026-01-01T00:03:00.000Z",
+          endedAt: "2026-01-01T00:03:00.000Z",
+        }),
+        run({
+          runId: "kept",
+          status: "stopped",
+          updatedAt: "2026-01-01T00:04:00.000Z",
+          endedAt: "2026-01-01T00:04:00.000Z",
+        }),
+        run({ runId: "asking", status: "skipped" }),
       ],
-      questions: [],
+      questions: [question({ runId: "asking" })],
       startedRunIds: new Set(["mine"]),
       dismissedRunIds: new Set(["dismissed"]),
+      environmentId: "env",
+      acknowledgedByRunKey: {
+        "env\u0000acked": "2026-01-01T00:03:00.000Z",
+      },
     });
-    expect(notices.map((notice) => notice.run.runId)).toEqual(["mine", "kept"]);
+    expect(notices.map((notice) => notice.run.runId)).toEqual(["asking", "kept"]);
+  });
+
+  it("brings a confirmed run back when a retry changes its updatedAt", () => {
+    const acknowledged = {
+      "env\u0000paused": "2026-01-01T00:01:00.000Z",
+    };
+    expect(
+      threadWorkflowNotices({
+        runs: [
+          run({
+            runId: "paused",
+            status: "paused",
+            updatedAt: "2026-01-01T00:01:00.000Z",
+          }),
+        ],
+        questions: [],
+        startedRunIds: new Set(),
+        environmentId: "env",
+        acknowledgedByRunKey: acknowledged,
+      }),
+    ).toEqual([]);
+    expect(
+      threadWorkflowNotices({
+        runs: [
+          run({
+            runId: "paused",
+            status: "running",
+            updatedAt: "2026-01-01T00:02:00.000Z",
+          }),
+        ],
+        questions: [],
+        startedRunIds: new Set(),
+        environmentId: "env",
+        acknowledgedByRunKey: acknowledged,
+      }).map((notice) => notice.kind),
+    ).toEqual(["active"]);
+    expect(
+      threadWorkflowNotices({
+        runs: [
+          run({
+            runId: "paused",
+            status: "paused",
+            updatedAt: "2026-01-01T00:03:00.000Z",
+          }),
+        ],
+        questions: [],
+        startedRunIds: new Set(),
+        environmentId: "env",
+        acknowledgedByRunKey: acknowledged,
+      }).map((notice) => [notice.kind, notice.run.runId]),
+    ).toEqual([["paused", "paused"]]);
   });
 });
 
@@ -181,31 +249,59 @@ describe("threadWorkflowTransitions", () => {
 });
 
 describe("threadWorkflowBannerNotices", () => {
-  it("drops an ended run once the thread shows that run as a card", () => {
+  it("keeps an unconfirmed ending even when the thread also shows that run as a card", () => {
     const notices = threadWorkflowNotices({
-      runs: [run({ runId: "ended", status: "completed" }), run({ runId: "working" })],
+      runs: [
+        run({
+          runId: "ended",
+          status: "completed",
+          updatedAt: "2026-01-01T00:04:00.000Z",
+          endedAt: "2026-01-01T00:04:00.000Z",
+        }),
+        run({
+          runId: "stopped",
+          status: "stopped",
+          updatedAt: "2026-01-01T00:03:00.000Z",
+          endedAt: "2026-01-01T00:03:00.000Z",
+        }),
+        run({ runId: "working" }),
+        run({ runId: "cancelled", status: "cancelled", endedAt: "2026-01-01T00:02:00.000Z" }),
+        run({ runId: "skipped", status: "skipped" }),
+      ],
       questions: [],
       startedRunIds: new Set(),
-      dismissedRunIds: new Set(),
+      environmentId: "env",
+      acknowledgedByRunKey: {},
     });
-    expect(threadWorkflowBannerNotices(notices, false).map((notice) => notice.kind)).toEqual([
-      "active",
-      "ended",
-    ]);
-    expect(threadWorkflowBannerNotices(notices, true).map((notice) => notice.kind)).toEqual([
-      "active",
+    expect(notices.map((notice) => [notice.kind, notice.run.runId])).toEqual([
+      ["active", "working"],
+      ["ended", "ended"],
+      ["ended", "stopped"],
     ]);
     expect(
-      threadWorkflowBannerNotices(
-        threadWorkflowNotices({
-          runs: [run({ runId: "ended", status: "completed" })],
-          questions: [],
-          startedRunIds: new Set(),
-          dismissedRunIds: new Set(),
-        }),
-        true,
-      ),
-    ).toEqual([]);
+      threadWorkflowBannerNotices(notices, true).map((notice) => [notice.kind, notice.run.runId]),
+    ).toEqual([
+      ["active", "working"],
+      ["ended", "ended"],
+      ["ended", "stopped"],
+    ]);
+    expect(threadWorkflowBannerNotices(notices, false)).toEqual(
+      threadWorkflowBannerNotices(notices, true),
+    );
+  });
+
+  it("drops a cancelled or skipped ending that still reached the banner list", () => {
+    const notices = [
+      { kind: "ended" as const, run: run({ runId: "cancelled", status: "cancelled" }) },
+      { kind: "ended" as const, run: run({ runId: "skipped", status: "skipped" }) },
+      {
+        kind: "ended" as const,
+        run: run({ runId: "done", status: "completed", endedAt: "2026-01-01T00:02:00.000Z" }),
+      },
+    ];
+    expect(threadWorkflowBannerNotices(notices, true).map((notice) => notice.run.runId)).toEqual([
+      "done",
+    ]);
   });
 
   it("hides the status dot for a completed run", () => {

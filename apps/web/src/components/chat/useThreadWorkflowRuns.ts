@@ -21,6 +21,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
+import { useWorkflowAckStore } from "~/workflowAckStore";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -84,6 +85,7 @@ export function useThreadWorkflowRuns(input: {
   const [detailsByRunId, setDetailsByRunId] = useState<ReadonlyMap<string, WorkflowRunDetail>>(
     () => new Map(),
   );
+  const acknowledgedByRunKey = useWorkflowAckStore((state) => state.acknowledgedByRunKey);
   const onDetail = useStableCallback((runId: string, detail: WorkflowRunDetail | null) => {
     setDetailsByRunId((current) => {
       if (detail === null) {
@@ -98,11 +100,12 @@ export function useThreadWorkflowRuns(input: {
       return next;
     });
   });
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const [started, setStarted] = useState<ReadonlySet<string>>(() => new Set());
-  const dismiss = useStableCallback((runId: string) =>
-    setDismissed((current) => new Set(current).add(runId)),
-  );
+  const dismiss = useStableCallback((runId: string) => {
+    const run = merged.runs.find((candidate) => candidate.runId === runId);
+    if (run === undefined) return;
+    useWorkflowAckStore.getState().acknowledge(environmentId, run.runId, run.updatedAt);
+  });
   const markStarted = useStableCallback((runId: string) =>
     setStarted((current) => new Set(current).add(runId)),
   );
@@ -203,7 +206,8 @@ export function useThreadWorkflowRuns(input: {
       runs: merged.runs,
       questions: merged.questions,
       startedRunIds: started,
-      dismissedRunIds: dismissed,
+      environmentId,
+      acknowledgedByRunKey,
     }),
     dismiss,
     markStarted,

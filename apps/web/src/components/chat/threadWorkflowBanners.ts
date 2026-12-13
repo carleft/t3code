@@ -3,6 +3,7 @@ import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "~/i18n/messages";
+import { isWorkflowRunAcknowledged } from "~/workflowAckStore";
 
 /** What one run needs from the person, in the order a banner shows it. */
 export type ThreadWorkflowNotice =
@@ -49,19 +50,31 @@ function noticeOf(
 }
 
 /**
- * The notices for a thread's runs, the one that needs a person first. `skipped` runs show only
- * when this session started them here; the rest of an old finished list stays out of the way.
+ * The notices for a thread's runs, the one that needs a person first. An open question always
+ * stays. A dismissed run, or one already acknowledged — cancelled and skipped count as such —
+ * stays out. `startedRunIds` remains so a caller can still say which runs this session started.
  */
 export function threadWorkflowNotices(input: {
   readonly runs: ReadonlyArray<WorkflowRun>;
   readonly questions: ReadonlyArray<WorkflowQuestion>;
   /** Runs this session started from this composer. */
   readonly startedRunIds: ReadonlySet<string>;
-  readonly dismissedRunIds: ReadonlySet<string>;
+  readonly dismissedRunIds?: ReadonlySet<string>;
+  readonly environmentId?: string;
+  readonly acknowledgedByRunKey?: Readonly<Record<string, string>>;
 }): ReadonlyArray<ThreadWorkflowNotice> {
+  const environmentId = input.environmentId ?? "";
+  const acknowledgedByRunKey = input.acknowledgedByRunKey ?? {};
+  const openQuestionRunIds = new Set(input.questions.map((question) => question.runId));
   const notices = input.runs.flatMap((run) => {
-    if (input.dismissedRunIds.has(run.runId)) return [];
-    if (run.status === "skipped" && !input.startedRunIds.has(run.runId)) return [];
+    const hasOpenQuestion = openQuestionRunIds.has(run.runId);
+    if (
+      !hasOpenQuestion &&
+      (input.dismissedRunIds?.has(run.runId) === true ||
+        isWorkflowRunAcknowledged(run, environmentId, acknowledgedByRunKey))
+    ) {
+      return [];
+    }
     const notice = noticeOf(run, input.questions);
     return notice === null ? [] : [notice];
   });
@@ -183,15 +196,18 @@ export function threadWorkflowSeen(input: {
 }
 
 /**
- * Notices the banner still shows once the thread draws the same runs as cards. An ended run
- * is already the card at the end of the timeline, so the banner does not repeat it.
+ * Notices the banner still shows. A timeline card does not hide an ending the person has not
+ * confirmed. Cancelled and skipped endings are not announced here.
  */
 export function threadWorkflowBannerNotices(
   notices: ReadonlyArray<ThreadWorkflowNotice>,
-  cardsInTimeline: boolean,
+  _cardsInTimeline?: boolean,
 ): ReadonlyArray<ThreadWorkflowNotice> {
-  if (!cardsInTimeline) return notices;
-  return notices.filter((notice) => notice.kind !== "ended");
+  return notices.filter(
+    (notice) =>
+      notice.kind !== "ended" ||
+      (notice.run.status !== "cancelled" && notice.run.status !== "skipped"),
+  );
 }
 
 /** The word a toast uses for how a run ended. */

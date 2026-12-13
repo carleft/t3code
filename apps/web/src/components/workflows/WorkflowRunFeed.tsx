@@ -11,6 +11,7 @@ import {
   type WorkflowQuestion,
   type WorkflowRun,
   type WorkflowRunReference,
+  type WorkflowStep,
 } from "@t3tools/contracts";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
@@ -45,6 +46,7 @@ import ChatMarkdown from "../ChatMarkdown";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
 import { WorkflowAskForm } from "./WorkflowAskForm";
+import { inferUpcomingWorkflowSteps } from "./workflowUpcomingSteps";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   buildWorkflowFeed,
@@ -216,6 +218,8 @@ export function WorkflowRunFeed({
   onOpenThread,
   onOpenReference,
   onDecide,
+  onAcknowledge,
+  onHandToAgent,
   embedded = false,
   context,
   referencesAfter,
@@ -230,6 +234,10 @@ export function WorkflowRunFeed({
   readonly onOpenReference: (reference: WorkflowRunReference, opener: HTMLButtonElement) => void;
   /** Where its questions are decided instead of here: each shows as a way there. */
   readonly onDecide?: (question: WorkflowQuestion) => void;
+  /** Confirms this ending and lets the lists fold it away. */
+  readonly onAcknowledge?: () => void;
+  /** Puts this run's context into the thread composer so its agent can take over. */
+  readonly onHandToAgent?: () => void;
   /**
    * Shown inside a view that has its own way back, so the feed shows none; with `onDecide`, that
    * view also holds the decision, so the feed leaves its questions out.
@@ -418,9 +426,9 @@ export function WorkflowRunFeed({
       key.startsWith("question:") ||
       beats.some((beat) => `step:${beat.name}` === key && questionOf(beat) !== null);
     setPicked(asks ? null : key);
-    // Below the flow on a narrow page, so picking a step brings what it shows into view; a
-    // question is answered where it is, so the page stays put.
-    if (!asks) panel.current?.scrollIntoView({ block: "nearest" });
+    // The panel under the timeline holds the chosen step and, while it asks, the decision.
+    // On a narrow page, picking either brings that panel into view.
+    panel.current?.scrollIntoView({ block: "nearest" });
   };
   const endWord =
     run.status === "completed"
@@ -473,6 +481,11 @@ export function WorkflowRunFeed({
     Boolean(detail.error) ||
     feed === null ||
     (feed.length === 0 && run.status === "paused" && loose.length === 0);
+  const activeQuestions = embedded && onDecide !== undefined ? [] : node.questions;
+  const showAsked = asking && activeQuestions.length > 0;
+  const showAskedContext =
+    showAsked &&
+    (shownBeat !== undefined || (shownQuick !== undefined && shownQuick.kind === "quick"));
 
   return (
     <article aria-label={run.title} className="flex w-full min-w-0 flex-col px-5 pt-5 pb-10">
@@ -571,36 +584,34 @@ export function WorkflowRunFeed({
               <T>Loading steps…</T>
             </p>
           ) : null}
-          {/* A question the run already asks is answerable without its step history. */}
+          {/* A question the run already asks is answerable before its steps arrive. */}
           {run.status === "paused" ? (
             <div className="mt-4 border-t border-border pt-4">
               <div className="max-w-2xl">{pause(null, run.pauses, run.detail)}</div>
             </div>
           ) : null}
-        </>
-      ) : null}
-      {/* Above the steps, so a waiting question is read at full width without scrolling to it.
-            One element whether or not the steps are there: a card made again when they arrive
-            loses focus and forgets an answer it is still sending. */}
-      {(embedded && onDecide !== undefined ? [] : node.questions).map((question) => (
-        <div key={question.name} className="mt-4 max-w-3xl">
-          {onDecide === undefined ? (
-            <WorkflowQuestionCard
-              environmentId={environmentId}
-              question={question}
-              onOpenThread={onOpenThread}
-            />
-          ) : (
-            <DecisionLink question={question} onDecide={onDecide} />
+          {activeQuestions.length === 0 ? null : (
+            <div className="mt-4">
+              <WorkflowDecisionCards
+                environmentId={environmentId}
+                questions={activeQuestions}
+                onOpenThread={onOpenThread}
+                {...(onDecide === undefined ? {} : { onDecide })}
+              />
+            </div>
           )}
-        </div>
-      ))}
-      {withoutSteps ? null : (
+          <WorkflowRunActions
+            {...(onAcknowledge === undefined ? {} : { onAcknowledge })}
+            {...(onHandToAgent === undefined ? {} : { onHandToAgent })}
+          />
+        </>
+      ) : (
         <div className="mt-4 flex flex-col gap-4 @2xl/feed:flex-row @2xl/feed:items-start">
           <WorkflowTimeline
             environmentId={environmentId}
             rows={feed}
             node={node}
+            steps={steps ?? []}
             nowMs={nowMs}
             // Only a step someone picked is marked; what the panel follows on its own is not.
             focus={picked !== null && keys.has(picked) ? picked : null}
@@ -616,46 +627,62 @@ export function WorkflowRunFeed({
             aria-label={gt`What happened`}
             className="min-w-0 flex-1 border-t border-border pt-4 @2xl/feed:sticky @2xl/feed:top-4 @2xl/feed:self-stretch @2xl/feed:border-t-0 @2xl/feed:border-s @2xl/feed:ps-6 @2xl/feed:pt-1"
           >
-            {shownBeat !== undefined ? (
-              // Keyed by the step: a reason typed for one question must not follow to the next.
-              <div key={shownBeat.name} data-step={shownBeat.name}>
-                {beatCard(shownBeat)}
-                {(() => {
-                  // With one reference, the header already says it.
-                  const touched =
-                    references.length > 1 ? workflowStepReferences(references, shownBeat.name) : [];
-                  return touched.length === 0 ? null : (
-                    <div className="mt-4 flex flex-wrap gap-1.5">
-                      {touched.map((reference) => chip(reference, true))}
-                    </div>
-                  );
-                })()}
-              </div>
-            ) : shownQuick !== undefined && shownQuick.kind === "quick" ? (
-              <WorkflowQuickStepsCard row={shownQuick} />
-            ) : asking ? null : focus === "pause" ? (
-              pause(null, run.pauses, run.detail)
-            ) : focus === "end" ? (
-              <FeedCard tone={run.status === "completed" ? "done" : "plain"}>
-                <CardHead
-                  mark={
-                    run.status === "completed" ? (
-                      <CheckIcon className="size-3.5 text-success-foreground" />
-                    ) : null
-                  }
-                  name={endWord}
-                  sub={<RelativeLabel value={run.endedAt ?? run.updatedAt} />}
-                />
-                {run.status !== "completed" && run.detail ? (
-                  <p className="mt-3 text-sm break-words whitespace-pre-wrap">{run.detail}</p>
-                ) : null}
-                <ResultLines lines={resultLines} />
-              </FeedCard>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                <T>Nothing yet.</T>
-              </p>
-            )}
+            {showAsked ? (
+              <WorkflowDecisionCards
+                environmentId={environmentId}
+                questions={activeQuestions}
+                onOpenThread={onOpenThread}
+                {...(onDecide === undefined ? {} : { onDecide })}
+              />
+            ) : null}
+            <div className={showAskedContext ? "mt-4" : undefined}>
+              {shownBeat !== undefined ? (
+                // Keyed by the step: a reason typed for one question must not follow to the next.
+                <div key={shownBeat.name} data-step={shownBeat.name}>
+                  {beatCard(shownBeat)}
+                  {(() => {
+                    // With one reference, the header already says it.
+                    const touched =
+                      references.length > 1
+                        ? workflowStepReferences(references, shownBeat.name)
+                        : [];
+                    return touched.length === 0 ? null : (
+                      <div className="mt-4 flex flex-wrap gap-1.5">
+                        {touched.map((reference) => chip(reference, true))}
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : shownQuick !== undefined && shownQuick.kind === "quick" ? (
+                <WorkflowQuickStepsCard row={shownQuick} />
+              ) : asking ? null : focus === "pause" ? (
+                pause(null, run.pauses, run.detail)
+              ) : focus === "end" ? (
+                <FeedCard tone={run.status === "completed" ? "done" : "plain"}>
+                  <CardHead
+                    mark={
+                      run.status === "completed" ? (
+                        <CheckIcon className="size-3.5 text-success-foreground" />
+                      ) : null
+                    }
+                    name={endWord}
+                    sub={<RelativeLabel value={run.endedAt ?? run.updatedAt} />}
+                  />
+                  {run.status !== "completed" && run.detail ? (
+                    <p className="mt-3 text-sm break-words whitespace-pre-wrap">{run.detail}</p>
+                  ) : null}
+                  <ResultLines lines={resultLines} />
+                </FeedCard>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  <T>Nothing yet.</T>
+                </p>
+              )}
+            </div>
+            <WorkflowRunActions
+              {...(onAcknowledge === undefined ? {} : { onAcknowledge })}
+              {...(onHandToAgent === undefined ? {} : { onHandToAgent })}
+            />
           </section>
         </div>
       )}
@@ -950,12 +977,13 @@ function BranchBack() {
 
 /**
  * The run as it went, one line per step that took time or involved someone. Steps that ran at once
- * hang off a branch. It never draws what comes next: a run can branch, so the rail just goes on.
+ * hang off a branch. While the run is still open, dashed rows stand in for what comes next.
  */
 function WorkflowTimeline({
   environmentId,
   rows,
   node,
+  steps,
   nowMs,
   focus,
   onPick,
@@ -968,6 +996,7 @@ function WorkflowTimeline({
   readonly environmentId: EnvironmentId;
   readonly rows: ReadonlyArray<WorkflowFeedRow>;
   readonly node: WorkflowRunNode;
+  readonly steps: ReadonlyArray<Pick<WorkflowStep, "name" | "status" | "result">>;
   readonly nowMs: number;
   readonly focus: string | null;
   readonly onPick: (key: string) => void;
@@ -1180,6 +1209,9 @@ function WorkflowTimeline({
     });
   }
   const live = end === null;
+  const upcoming = live
+    ? inferUpcomingWorkflowSteps({ run: node.run, steps, questions: node.questions })
+    : [];
   return (
     <nav aria-label={gt`Steps so far`} className="w-full shrink-0 @2xl/feed:w-[max(24rem,40%)]">
       <ol>
@@ -1193,15 +1225,48 @@ function WorkflowTimeline({
           </li>
         ))}
       </ol>
-      {live ? (
-        <div className="flex items-start gap-2.5">
-          <span
-            aria-hidden
-            className="ms-[9px] block h-5 w-0 border-s-2 border-dashed border-border"
-          />
-        </div>
-      ) : null}
+      {upcoming.map((step, index) => (
+        <FutureTimelineRow
+          key={step.key}
+          last={index === upcoming.length - 1}
+          name={
+            step.generic === true
+              ? gt({ context: "placeholder for upcoming workflow steps" })`Next steps`
+              : step.name
+          }
+        />
+      ))}
     </nav>
+  );
+}
+
+function FutureTimelineRow({ name, last }: { readonly name: string; readonly last: boolean }) {
+  return (
+    <div className="relative flex items-center gap-2.5 py-1.5 pe-2">
+      <span
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute start-[9px] w-0 border-s-2 border-dashed border-border/70",
+          last ? "top-0 h-4" : "inset-y-0",
+        )}
+      />
+      <span aria-hidden className="relative z-10 grid size-5 shrink-0 place-items-center">
+        <svg viewBox="0 0 20 20" className="size-5 overflow-visible">
+          <circle
+            cx="10"
+            cy="10"
+            r="8.2"
+            strokeWidth="1.6"
+            strokeDasharray="2.8 2.4"
+            className="fill-background stroke-muted-foreground/35"
+          />
+        </svg>
+      </span>
+      <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{name}</span>
+      <span className="shrink-0 text-xs text-muted-foreground/60">
+        <T context="a workflow step that has not started">Pending</T>
+      </span>
+    </div>
   );
 }
 
@@ -1878,6 +1943,62 @@ function WorkflowPauseCard({
         </p>
       ) : null}
     </FeedCard>
+  );
+}
+
+function WorkflowDecisionCards({
+  environmentId,
+  questions,
+  onDecide,
+  onOpenThread,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+  readonly onDecide?: (question: WorkflowQuestion) => void;
+  readonly onOpenThread: (thread: WorkflowThreadTarget) => void;
+}) {
+  return (
+    <div className="flex max-w-3xl flex-col gap-3">
+      {questions.map((question) => (
+        <div key={question.name}>
+          {onDecide === undefined ? (
+            <WorkflowQuestionCard
+              environmentId={environmentId}
+              question={question}
+              onOpenThread={onOpenThread}
+            />
+          ) : (
+            <DecisionLink question={question} onDecide={onDecide} />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function WorkflowRunActions({
+  onAcknowledge,
+  onHandToAgent,
+}: {
+  readonly onAcknowledge?: () => void;
+  readonly onHandToAgent?: () => void;
+}) {
+  if (onAcknowledge === undefined && onHandToAgent === undefined) return null;
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+      {onAcknowledge === undefined ? null : (
+        <Button size="sm" variant="secondary" onClick={onAcknowledge}>
+          <CheckIcon />
+          <T>Acknowledge & collapse</T>
+        </Button>
+      )}
+      {onHandToAgent === undefined ? null : (
+        <Button size="sm" variant="outline" onClick={onHandToAgent}>
+          <BotIcon />
+          <T>Ask agent to step in</T>
+        </Button>
+      )}
+    </div>
   );
 }
 

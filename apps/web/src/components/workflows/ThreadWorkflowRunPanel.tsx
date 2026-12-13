@@ -13,13 +13,22 @@ import {
   type WorkflowRunReference,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { T } from "gt-react";
+import { msg, T } from "gt-react";
 
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { m } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import {
+  isWorkflowRunAcknowledged,
+  isWorkflowRunAcknowledgeable,
+  useWorkflowAckStore,
+} from "../../workflowAckStore";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { WorkflowRunFeed, type WorkflowThreadTarget } from "./WorkflowRunFeed";
+import { buildWorkflowInterventionPrompt } from "./workflowUpcomingSteps";
 
 /**
  * One run, in the thread's panel, using the same feed as the Workflows page.
@@ -39,6 +48,7 @@ export function ThreadWorkflowRunPanel({
     serverEnvironment.workflowRun({ environmentId, input: { runId } }),
   );
   const { environments } = useEnvironments();
+  const acknowledgedByRunKey = useWorkflowAckStore((state) => state.acknowledgedByRunKey);
   const snapshot = live.data;
   const assembled = withWorkflowRun(
     snapshot ?? { workflows: [], runs: [], questions: [] },
@@ -65,6 +75,28 @@ export function ThreadWorkflowRunPanel({
     );
   }
 
+  const activeRun = detail.data?.run ?? node.run;
+  const canAcknowledge =
+    isWorkflowRunAcknowledgeable(activeRun) &&
+    !isWorkflowRunAcknowledged(activeRun, environmentId, acknowledgedByRunKey);
+  const acknowledgeRun = () => {
+    useWorkflowAckStore.getState().acknowledge(environmentId, activeRun.runId, activeRun.updatedAt);
+  };
+  const handToAgent = () => {
+    const prompt = buildWorkflowInterventionPrompt({
+      run: activeRun,
+      steps: detail.data?.steps ?? [],
+    });
+    const existing = useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt ?? "";
+    const nextPrompt = existing.trim() === "" ? prompt : `${existing.trimEnd()}\n\n${prompt}`;
+    useComposerDraftStore.getState().setPrompt(threadRef, nextPrompt);
+    toastManager.add(
+      stackedThreadToast({
+        type: "info",
+        title: m(msg("Added workflow context to composer draft")),
+      }),
+    );
+  };
   const titleOf = (id: string) =>
     assembled.runs.find((candidate) => candidate.runId === id)?.title ??
     detail.data?.children?.find((candidate) => candidate.runId === id)?.title ??
@@ -140,6 +172,7 @@ export function ThreadWorkflowRunPanel({
         }}
         onOpenThread={openThread}
         onOpenReference={(reference) => openReference(reference)}
+        {...(canAcknowledge ? { onAcknowledge: acknowledgeRun, onHandToAgent: handToAgent } : {})}
         context={
           <div className="flex justify-end text-xs text-muted-foreground">
             <Link

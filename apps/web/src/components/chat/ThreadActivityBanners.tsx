@@ -412,12 +412,12 @@ export function threadWorkflowBannerItems(
     readonly onOpenRun: (runId: string, title: string) => void;
     readonly onResume: (runId: string) => void;
     readonly onDismiss: (runId: string) => void;
-    /** Ended runs already have a card in the thread, so the banner leaves them out. */
+    /** Kept for callers. An unconfirmed ending stays even when the thread also draws it as a card. */
     readonly cardsInTimeline?: boolean;
   },
   resolve: MessageResolver = m,
 ): ReadonlyArray<ComposerBannerStackItem> {
-  const notices = threadWorkflowBannerNotices(input.notices, input.cardsInTimeline === true);
+  const notices = threadWorkflowBannerNotices(input.notices, input.cardsInTimeline);
   const [first] = notices;
   if (!first) return [];
   const others = notices.length - 1;
@@ -447,7 +447,6 @@ export function threadWorkflowBannerItems(
             <span className="min-w-0 truncate">{title}</span>
           </span>
         ),
-        description: first.run.title,
         actions: (
           <>
             {open}
@@ -471,7 +470,6 @@ export function threadWorkflowBannerItems(
             <span className="min-w-0 truncate">{first.run.title}</span>
           </span>
         ),
-        ...(first.run.detail === null ? {} : { description: first.run.detail }),
         actions: (
           <>
             <Button size="xs" variant="ghost" onClick={() => input.onResume(first.run.runId)}>
@@ -481,12 +479,12 @@ export function threadWorkflowBannerItems(
             {count}
           </>
         ),
+        dismissLabel: resolve(msg("Dismiss workflow notice")),
+        onDismiss: () => input.onDismiss(first.run.runId),
       },
     ];
   }
   if (first.kind === "active") {
-    const step = first.run.progress?.step;
-    const done = first.run.progress?.done;
     return [
       {
         id: `thread-workflow:${first.run.runId}:active`,
@@ -500,14 +498,6 @@ export function threadWorkflowBannerItems(
             <span className="min-w-0 truncate">{first.run.title}</span>
           </span>
         ),
-        ...(step === null || step === undefined
-          ? {}
-          : {
-              description:
-                done === undefined
-                  ? step.name
-                  : resolve(msg`${{ step: step.name }} · ${{ done }} done`),
-            }),
         actions: (
           <>
             {open}
@@ -530,7 +520,6 @@ export function threadWorkflowBannerItems(
           <span className="min-w-0 truncate">{first.run.title}</span>
         </span>
       ),
-      ...(first.run.detail === null ? {} : { description: first.run.detail }),
       actions: (
         <>
           {open}
