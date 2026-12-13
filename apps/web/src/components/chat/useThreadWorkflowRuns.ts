@@ -6,7 +6,16 @@ import {
 } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId, ThreadId, WorkflowRunDetail } from "@t3tools/contracts";
 import { msg } from "gt-react";
-import { createElement, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  createElement,
+  Fragment,
+  use,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
@@ -24,6 +33,14 @@ import {
 } from "./threadWorkflowBanners";
 
 const EMPTY_MERGED = { runs: [], questions: [] } as const;
+const EMPTY_STARTED_RUN_IDS: ReadonlySet<string> = new Set();
+
+export const ThreadWorkflowStartedRunIdsContext =
+  createContext<ReadonlySet<string>>(EMPTY_STARTED_RUN_IDS);
+
+export function useThreadWorkflowStartedRunIds(): ReadonlySet<string> {
+  return use(ThreadWorkflowStartedRunIdsContext);
+}
 
 /**
  * The workflow runs about this thread, live. The list covers the newest runs of every subject
@@ -42,6 +59,8 @@ export function useThreadWorkflowRuns(input: {
   readonly runs: ReturnType<typeof mergeThreadWorkflowRuns>["runs"];
   readonly questions: ReturnType<typeof mergeThreadWorkflowRuns>["questions"];
   readonly items: ReadonlyArray<ThreadWorkflowTimelineItem>;
+  readonly startedRunIds: ReadonlySet<string>;
+  readonly enabled: boolean;
   /** Mount this beside the timeline. Each run subscribes on its own, so the hook count stays fixed. */
   readonly detailsBridge: ReactNode;
 } {
@@ -191,6 +210,8 @@ export function useThreadWorkflowRuns(input: {
     runs: merged.runs,
     questions: merged.questions,
     items,
+    startedRunIds: started,
+    enabled,
     detailsBridge: createElement(ThreadWorkflowRunDetailsBridge, {
       environmentId,
       runIds: detailRunIds,

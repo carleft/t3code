@@ -13,7 +13,7 @@ import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
 
-/** The workflow switch in the composer's controls, in the same place as Plan mode. */
+/** The workflow switch beside the composer's attach control. */
 export function ComposerWorkflowControl({
   environmentId,
   workflowLaunch,
@@ -54,7 +54,7 @@ export function ComposerWorkflowControl({
   const chipBody = (
     <>
       <ComposerControlIcon icon={WorkflowIcon} size={size} />
-      <span data-composer-control-label>{label}</span>
+      {picked === null ? null : <span data-composer-control-label>{picked}</span>}
     </>
   );
   if (unavailable) {
@@ -78,7 +78,7 @@ export function ComposerWorkflowControl({
           <MenuItem onClick={() => onChange(null)}>
             <XIcon />
             <MenuItemLabel>
-              <T>Send as a normal message</T>
+              <T>Don&apos;t use a workflow</T>
             </MenuItemLabel>
           </MenuItem>
         )}
@@ -96,9 +96,6 @@ export function ComposerWorkflowControl({
               }
             >
               <MenuItemLabel>{workflow.name}</MenuItemLabel>
-              <span className="ms-auto truncate text-muted-foreground text-xs">
-                {workflow.triggers.length === 0 ? gt`By hand` : workflow.triggers.join(", ")}
-              </span>
             </MenuItem>
           ))
         )}

@@ -459,8 +459,10 @@ import {
   extensionStatusBannerItem,
   threadWorkflowBannerItems,
 } from "./chat/ThreadActivityBanners";
-import { latestThreadWorkflowCardId } from "./chat/threadWorkflowBanners";
-import { useThreadWorkflowRuns } from "./chat/useThreadWorkflowRuns";
+import {
+  ThreadWorkflowStartedRunIdsContext,
+  useThreadWorkflowRuns,
+} from "./chat/useThreadWorkflowRuns";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -947,10 +949,6 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
   ] = useState<Record<string, boolean>>({});
   const legendListRef = useRef<LegendListRef | null>(null);
-  const locateWorkflowCardRef = useRef<((rowId: string) => void) | null>(null);
-  const locateWorkflowCard = useStableCallback((rowId: string) => {
-    locateWorkflowCardRef.current?.(rowId);
-  });
   const conversationArea = workspaceAreaProps("conversation", 1, gt`Conversation`);
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const [composerTimelineInset, setComposerTimelineInset] = useState(0);
@@ -2865,6 +2863,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    addWorkflowsSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -2900,11 +2899,22 @@ export default function ChatView(props: ChatViewProps) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable: linkedItemsSurfaceAvailable,
     subagentsSurfaceAvailable,
+    workflowsSurfaceAvailable: !embedded && threadWorkflows.enabled,
     gitCwd,
     activeProjectCwd,
     onDiffPanelOpen,
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
+  const workflowsTabStatus: "approval" | "running" | null =
+    threadWorkflows.questions.length > 0
+      ? "approval"
+      : threadWorkflows.runs.some(
+            (run) =>
+              run.endedAt === null &&
+              (run.status !== "skipped" || threadWorkflows.startedRunIds.has(run.runId)),
+          )
+        ? "running"
+        : null;
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -3126,15 +3136,9 @@ export default function ChatView(props: ChatViewProps) {
     label: "workflow resume",
     reportFailure: false,
   });
-  const leadingWorkflowRunId = threadWorkflows.notices[0]?.run.runId ?? null;
   const threadWorkflowBannerItemList = threadWorkflowBannerItems({
     notices: threadWorkflows.notices,
     onOpenRun: openWorkflowRunInPanel,
-    onLocate: locateWorkflowCard,
-    latestCardId:
-      leadingWorkflowRunId === null
-        ? null
-        : latestThreadWorkflowCardId(threadWorkflows.items, leadingWorkflowRunId),
     cardsInTimeline: true,
     onResume: (runId) => {
       void resumeWorkflowRun({ environmentId, input: { runId } }).then((result) => {
@@ -4189,7 +4193,6 @@ export default function ChatView(props: ChatViewProps) {
                 {threadWorkflows.detailsBridge}
                 <ThreadTimeline
                   workflowItems={threadWorkflows.items}
-                  workflowCardLocatorRef={locateWorkflowCardRef}
                   onOpenWorkflowRun={openWorkflowRunInPanel}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4850,6 +4853,9 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+          onAddWorkflows={
+            isServerThread && threadWorkflows.enabled ? addWorkflowsSurfaceStable : undefined
+          }
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
@@ -4860,6 +4866,8 @@ export default function ChatView(props: ChatViewProps) {
           deviceAvailable={activeThreadRef !== null}
           subagentsAvailable={subagentsSurfaceAvailable}
           subagentsStatus={subagentsTabStatus}
+          workflowsAvailable={threadWorkflows.enabled}
+          workflowsStatus={workflowsTabStatus}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >
@@ -4893,7 +4901,9 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <ThreadWorkflowStartedRunIdsContext value={threadWorkflows.startedRunIds}>
+        {content}
+      </ThreadWorkflowStartedRunIdsContext>
     </FileMetadataThreadProvider>
   );
 }

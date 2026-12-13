@@ -44,7 +44,6 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import type { ThreadNowItem } from "./ThreadNow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { threadWorkflowAskCardId } from "@t3tools/client-runtime/workflows";
 import {
   endedStatusWord,
   threadWorkflowBannerNotices,
@@ -413,10 +412,6 @@ export function threadWorkflowBannerItems(
     readonly onOpenRun: (runId: string, title: string) => void;
     readonly onResume: (runId: string) => void;
     readonly onDismiss: (runId: string) => void;
-    /** Scrolls the thread to the card with this id. */
-    readonly onLocate?: (rowId: string) => void;
-    /** The newest card of the run this banner is about. */
-    readonly latestCardId?: string | null;
     /** Ended runs already have a card in the thread, so the banner leaves them out. */
     readonly cardsInTimeline?: boolean;
   },
@@ -455,17 +450,6 @@ export function threadWorkflowBannerItems(
         description: first.run.title,
         actions: (
           <>
-            {input.onLocate === undefined ? null : (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() =>
-                  input.onLocate?.(threadWorkflowAskCardId(first.run.runId, first.question.name))
-                }
-              >
-                <T context="scrolls the thread to the workflow approval card">Go to approval</T>
-              </Button>
-            )}
             {open}
             {count}
           </>
@@ -526,15 +510,6 @@ export function threadWorkflowBannerItems(
             }),
         actions: (
           <>
-            {input.onLocate === undefined || input.latestCardId == null ? null : (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => input.onLocate?.(input.latestCardId ?? "")}
-              >
-                <T context="scrolls the thread to the latest workflow card">Go to latest</T>
-              </Button>
-            )}
             {open}
             {count}
           </>

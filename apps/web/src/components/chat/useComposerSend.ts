@@ -1784,6 +1784,9 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (workflowLaunch !== null) {
+          setWorkflowLaunch(composerDraftTarget, null);
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

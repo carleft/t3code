@@ -575,7 +575,7 @@ describe("projectThreadWorkflowTimeline", () => {
       startedRunIds: new Set(options.started ?? []),
     });
 
-  it("keeps a summary when the steps are not loaded, and drops a skipped run this session did not start", () => {
+  it("keeps one summary card per run and drops a skipped run this session did not start", () => {
     const busy = run("busy", { startedAt: at(1), updatedAt: at(2) });
     const ended = run("ended", {
       status: "completed",
@@ -588,167 +588,68 @@ describe("projectThreadWorkflowTimeline", () => {
     const mine = run("mine", { status: "skipped", startedAt: at(5), endedAt: at(5) });
     expect(
       cards([skipped, ended, busy, mine], { started: ["mine"] }).map((item) => item.id),
-    ).toEqual([
-      "wf:ended:start",
-      "wf:busy:start",
-      "wf:ended:ended",
-      "wf:mine:start",
-      "wf:mine:ended",
-    ]);
-    expect(cards([ended]).find((item) => item.cardKind === "run-ended")).toMatchObject({
+    ).toEqual(["wf:ended:summary", "wf:busy:summary", "wf:mine:summary"]);
+    expect(cards([ended])[0]).toMatchObject({
+      cardKind: "run-summary",
       result: { summary: "Shipped" },
     });
   });
 
-  it("projects agent, said and failed steps, and leaves quick, sleep and queue steps out", () => {
+  it("rolls up latestStep, doneCount, totalCount and openQuestion onto the single card", () => {
     const parent = run("parent", { startedAt: at(0), updatedAt: at(6), status: "running" });
-    const child = run("child", {
-      workflow: "check",
-      title: "Checks",
-      status: "completed",
-      parentRunId: "parent",
-      parentStep: "check",
-      startedAt: at(3),
-      endedAt: at(4),
-    });
     const steps = [
       step("bookkeeping", "step", at(0, 1), at(0, 1)),
       step("plan", "agent", at(1), at(2), {
         said: "Change ws.ts so the answer is stamped on the server.",
-        result: { files: "ws.ts" },
-        threadId: "plan-thread",
-        environmentId: null,
       }),
       step("nap", "sleep", at(2), at(2, 30)),
-      step("check/start", "step", at(3), at(3)),
-      step("check", "wait", at(3), at(4)),
-      step("note", "step", at(4), at(4), { said: "Left a note." }),
-      step("pool", "queue", at(5), at(5)),
       step("ship", "step", at(6), null, { status: "failed", detail: "tests failed" }),
     ];
-    const projected = cards([parent], { details: [detail(parent, steps, [child])] });
-    expect(projected.map((item) => [item.cardKind, "name" in item ? item.name : item.id])).toEqual([
-      ["run-started", "wf:parent:start"],
-      ["step-milestone", "plan"],
-      ["step-milestone", "check"],
-      ["step-milestone", "note"],
-      ["step-milestone", "ship"],
-    ]);
-    expect(
-      projected.find((item) => item.cardKind === "step-milestone" && item.name === "plan"),
-    ).toMatchObject({
-      id: "wf:parent:step:plan",
-      createdAt: at(1),
-      tag: "plan",
-      said: "Change ws.ts so the answer is stamped on the server.",
-      thread: { threadId: "plan-thread", environmentId: null },
-      facts: [{ label: "files", value: "ws.ts" }],
-    });
-    expect(
-      projected.find((item) => item.cardKind === "step-milestone" && item.name === "check"),
-    ).toMatchObject({
-      kind: "run",
-      childRun: { runId: "child", title: "Checks" },
+    const [projected] = cards([parent], { details: [detail(parent, steps)] });
+    expect(projected).toMatchObject({
+      cardKind: "run-summary",
+      id: "wf:parent:summary",
+      doneCount: 3,
+      totalCount: 4,
+      latestStep: {
+        name: "ship",
+        status: "failed",
+        detail: "tests failed",
+      },
     });
   });
 
-  it("keeps one ask card id and time from the open question through the answer", () => {
+  it("keeps one card id and createdAt from open question through answer and completion", () => {
     const waiting = run("ask", { status: "waiting", startedAt: at(0), updatedAt: at(2) });
     const asked = question("ask", { title: "Ship?", choices: ["yes"] });
     const openStep = step("approve", "ask", at(1), null);
-    const open = cards([waiting], {
+    const [open] = cards([waiting], {
       questions: [{ ...asked, askedAt: at(1) }],
       details: [detail(waiting, [openStep])],
     });
-    const answeredRun = run("ask", { status: "running", startedAt: at(0), updatedAt: at(3) });
+    const answeredRun = run("ask", {
+      status: "completed",
+      startedAt: at(0),
+      endedAt: at(3),
+      updatedAt: at(3),
+      result: { summary: "All green" },
+    });
     const answeredStep = step("approve", "ask", at(1), at(3), {
       result: { choice: "yes", reason: "Looks right", answeredBy: "Ada" },
     });
-    const answered = cards([answeredRun], {
+    const [answered] = cards([answeredRun], {
       details: [detail(answeredRun, [answeredStep])],
     });
-    expect(
-      open.map((item) => [item.id, item.createdAt, item.cardKind === "ask" ? item.phase : ""]),
-    ).toEqual([
-      ["wf:ask:start", at(0), ""],
-      ["wf:ask:ask:approve", at(1), "open"],
-    ]);
-    expect(answered.find((item) => item.cardKind === "ask")).toMatchObject({
-      id: "wf:ask:ask:approve",
-      createdAt: at(1),
-      phase: "answered",
-      answer: { choice: "yes", reason: "Looks right", answeredBy: "Ada" },
+    expect(open).toMatchObject({
+      id: "wf:ask:summary",
+      createdAt: at(0),
+      openQuestion: { name: "approve" },
     });
-  });
-
-  it("shows a syncing ask when the question is gone and the step has no answer yet", () => {
-    const waiting = run("ask", { status: "waiting", startedAt: at(0), updatedAt: at(2) });
-    const [card] = cards([waiting], {
-      details: [detail(waiting, [step("approve", "ask", at(1), null)])],
-    }).filter((item) => item.cardKind === "ask");
-    expect(card).toMatchObject({ id: "wf:ask:ask:approve", phase: "syncing", answer: null });
-  });
-
-  it("records a pause only when nothing is waiting on a person, and an end with the detail's result", () => {
-    const paused = run("paused", {
-      status: "paused",
-      detail: "tests failed",
-      resumesAt: at(9),
-      startedAt: at(0),
-      updatedAt: at(4),
-    });
-    const asking = run("asking", { status: "paused", startedAt: at(1), updatedAt: at(2) });
-    const finished = run("done", {
-      status: "completed",
-      startedAt: at(0),
-      endedAt: at(5),
-      result: "short",
-    });
-    const full = run("done", {
-      status: "completed",
-      startedAt: at(0),
-      endedAt: at(5),
-      result: "short",
-    });
-    expect(cards([paused]).map((item) => item.cardKind)).toEqual(["run-started", "run-paused"]);
-    expect(
-      cards([asking], { questions: [question("asking")] }).some(
-        (item) => item.cardKind === "run-paused",
-      ),
-    ).toBe(false);
-    expect(
-      cards([finished], {
-        details: [detail({ ...full, result: { summary: "All green" } }, [])],
-      }).find((item) => item.cardKind === "run-ended"),
-    ).toMatchObject({ result: { summary: "All green" } });
-  });
-
-  it("reuses one id when an agent step finishes", () => {
-    const running = run("agent", { startedAt: at(0), updatedAt: at(1) });
-    const done = run("agent", { startedAt: at(0), updatedAt: at(3), status: "waiting" });
-    const open = cards([running], {
-      details: [detail(running, [step("implement", "agent", at(1), null, { said: null })])],
-    });
-    const closed = cards([done], {
-      details: [
-        detail(done, [
-          step("implement", "agent", at(1), at(3), { said: "Implemented the stamp." }),
-        ]),
-      ],
-    });
-    const openStep = open.find((item) => item.cardKind === "step-milestone");
-    const closedStep = closed.find((item) => item.cardKind === "step-milestone");
-    expect(openStep).toMatchObject({
-      id: "wf:agent:step:implement",
-      createdAt: at(1),
-      status: "running",
-      tag: "implement",
-    });
-    expect(closedStep).toMatchObject({
-      id: "wf:agent:step:implement",
-      createdAt: at(1),
-      status: "completed",
-      said: "Implemented the stamp.",
+    expect(answered).toMatchObject({
+      id: "wf:ask:summary",
+      createdAt: at(0),
+      openQuestion: null,
+      result: { summary: "All green" },
     });
   });
 });

@@ -3963,7 +3963,7 @@ describe("interleaveWorkflowTimelineRows", () => {
   ): MessagesTimelineRow => ({ kind, id, createdAt, ...extra }) as MessagesTimelineRow;
   const card = (id: string, second: number) =>
     ({
-      cardKind: "run-started",
+      cardKind: "run-summary",
       id,
       createdAt: at(second),
       run: { runId: "r", title: "Run" },

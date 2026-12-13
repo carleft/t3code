@@ -590,7 +590,8 @@ function OpenCommandPaletteDialog(props: {
           project.id === activeCopyThreadOrDraft.projectId,
       )
     : undefined;
-  const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
+  const workflowEnvironmentIds = useWorkflowEnvironmentIds();
+  const workflowsReachable = workflowEnvironmentIds.length > 0;
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
@@ -1800,6 +1801,18 @@ function OpenCommandPaletteDialog(props: {
         useRightPanelStore.getState().open(threadRef, "subagents");
       },
     });
+    if (workflowEnvironmentIds.includes(activeThread.environmentId)) {
+      actionItems.push({
+        kind: "action",
+        value: "action:open-thread-workflows",
+        searchTerms: ["workflows", "runs", "pipeline", "panel"],
+        title: gt`Show workflows`,
+        icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          useRightPanelStore.getState().open(threadRef, "workflows");
+        },
+      });
+    }
   }
 
   if (activeThread !== null && canShareActiveThreadWithGuest) {

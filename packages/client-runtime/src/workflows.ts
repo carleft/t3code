@@ -16,7 +16,6 @@ import {
   type WorkflowStep,
   type WorkflowSummary,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
@@ -1251,329 +1250,123 @@ export function workflowOneLine(text: string): string {
   return sentence.replace(/\0(\d+)\0/g, (match, index: string) => code[Number(index)] ?? match);
 }
 
-const TIMELINE_CARD_ORDER = {
-  "run-started": 0,
-  "step-milestone": 1,
-  ask: 2,
-  "run-paused": 3,
-  "run-ended": 4,
-} as const;
-
-/** How many ended runs a thread keeps step detail for. Older ones stay start and end cards. */
+/** How many ended runs a thread keeps step detail for. Older ones stay summary-only. */
 const THREAD_WORKFLOW_ENDED_DETAIL_LIMIT = 5;
 
-function threadWorkflowCardId(runId: string, part: "start" | "paused" | "ended"): string;
-function threadWorkflowCardId(runId: string, part: "step" | "ask", name: string): string;
-function threadWorkflowCardId(
-  runId: string,
-  part: "start" | "paused" | "ended" | "step" | "ask",
-  name?: string,
-): string {
-  if (part === "step" || part === "ask") return `wf:${runId}:${part}:${name ?? ""}`;
-  if (part === "start") return `wf:${runId}:start`;
-  if (part === "paused") return `wf:${runId}:paused`;
-  return `wf:${runId}:ended`;
-}
-
-/** The approval card for a question, shared by the timeline and the banner that scrolls to it. */
-export const threadWorkflowAskCardId = (runId: string, name: string) =>
-  threadWorkflowCardId(runId, "ask", name);
-
-export type ThreadWorkflowStepTag = "plan" | "review" | "implement";
-
-export interface ThreadWorkflowStepMilestone {
-  readonly cardKind: "step-milestone";
-  readonly id: string;
-  readonly createdAt: string;
-  readonly run: WorkflowRun;
+export interface ThreadWorkflowLatestStep {
   readonly name: string;
-  readonly status: WorkflowStep["status"];
-  readonly kind: "agent" | "step" | "run";
-  readonly tag: ThreadWorkflowStepTag | null;
+  readonly status: string;
+  readonly kind: "agent" | "step" | "run" | "ask";
   readonly said: string | null;
-  readonly facts: ReadonlyArray<{ readonly label: string; readonly value: string }>;
-  readonly thread: WorkflowBeat["thread"];
-  readonly childRun: Pick<WorkflowRun, "runId" | "title" | "status" | "workflow"> | null;
   readonly detail: string | null;
 }
 
-export type ThreadWorkflowAskPhase = "open" | "answered" | "withdrawn" | "expired" | "syncing";
-
-export interface ThreadWorkflowAskCard {
-  readonly cardKind: "ask";
+export interface ThreadWorkflowSummaryCard {
+  readonly cardKind: "run-summary";
   readonly id: string;
   readonly createdAt: string;
   readonly run: WorkflowRun;
-  readonly name: string;
-  readonly phase: ThreadWorkflowAskPhase;
-  readonly question: WorkflowQuestion | null;
-  /** Why a closed ask failed, when the step recorded one and there is no answer to show. */
-  readonly detail: string | null;
-  readonly answer: ReturnType<typeof workflowAnswer>;
-  readonly withdrawal: ReturnType<typeof workflowWithdrawal>;
+  readonly openQuestion: WorkflowQuestion | null;
+  readonly latestStep: ThreadWorkflowLatestStep | null;
+  readonly doneCount: number;
+  readonly totalCount: number;
+  readonly result: WorkflowRun["result"];
 }
 
-export type ThreadWorkflowTimelineItem =
-  | {
-      readonly cardKind: "run-started";
-      readonly id: string;
-      readonly createdAt: string;
-      readonly run: WorkflowRun;
-    }
-  | ThreadWorkflowStepMilestone
-  | ThreadWorkflowAskCard
-  | {
-      readonly cardKind: "run-paused";
-      readonly id: string;
-      readonly createdAt: string;
-      readonly run: WorkflowRun;
-    }
-  | {
-      readonly cardKind: "run-ended";
-      readonly id: string;
-      readonly createdAt: string;
-      readonly run: WorkflowRun;
-      readonly result: WorkflowRun["result"];
-    };
+export type ThreadWorkflowTimelineItem = ThreadWorkflowSummaryCard;
 
-function workflowStepTag(name: string): ThreadWorkflowStepTag | null {
-  const lower = name.toLowerCase();
-  if (lower.includes("plan")) return "plan";
-  if (lower.includes("review")) return "review";
-  if (lower.includes("implement")) return "implement";
-  return null;
+/** Whether a workflow run should appear in a thread's timeline, details card, and workflows panel. */
+export function isThreadVisibleWorkflowRun(
+  run: Pick<WorkflowRun, "runId" | "status">,
+  startedRunIds: ReadonlySet<string>,
+): boolean {
+  return run.status !== "skipped" || startedRunIds.has(run.runId);
 }
 
-function milestoneFromBeat(
-  run: WorkflowRun,
-  beat: WorkflowBeat,
-  step: WorkflowStep | undefined,
-): ThreadWorkflowStepMilestone {
-  const summary = workflowAgentSummary(beat);
-  const child = beat.childRun;
-  return {
-    cardKind: "step-milestone",
-    id: threadWorkflowCardId(run.runId, "step", beat.name),
-    createdAt: step?.startedAt ?? DateTime.formatIso(DateTime.makeUnsafe(beat.startMs)),
-    run,
-    name: beat.name,
-    status: beat.status,
-    kind: beat.kind === "run" ? "run" : beat.kind === "agent" ? "agent" : "step",
-    tag: workflowStepTag(beat.name),
-    said: summary.said,
-    facts: summary.facts,
-    thread: beat.thread,
-    childRun:
-      child === null
-        ? null
-        : {
-            runId: child.runId,
-            title: child.title,
-            status: child.status,
-            workflow: child.workflow,
-          },
-    detail: beat.detail,
-  };
-}
-
-function askCard(input: {
-  readonly run: WorkflowRun;
-  readonly name: string;
-  readonly createdAt: string;
-  readonly phase: ThreadWorkflowAskPhase;
-  readonly question: WorkflowQuestion | null;
-  readonly detail: string | null;
-  readonly answer: ReturnType<typeof workflowAnswer>;
-  readonly withdrawal: ReturnType<typeof workflowWithdrawal>;
-}): ThreadWorkflowAskCard {
-  return {
-    cardKind: "ask",
-    id: threadWorkflowAskCardId(input.run.runId, input.name),
-    createdAt: input.createdAt,
-    run: input.run,
-    name: input.name,
-    phase: input.phase,
-    question: input.question,
-    detail: input.detail,
-    answer: input.answer,
-    withdrawal: input.withdrawal,
-  };
-}
-
-function askFromBeat(
-  run: WorkflowRun,
-  beat: WorkflowBeat,
-  step: WorkflowStep | undefined,
-  open: WorkflowQuestion | undefined,
-): ThreadWorkflowAskCard {
-  // Once the step exists its start is the stamp, open and answered, so the card does not move
-  // when the question leaves the list. Before that step arrives, `askedAt` stands in.
-  const createdAt =
-    step?.startedAt ?? open?.askedAt ?? DateTime.formatIso(DateTime.makeUnsafe(beat.startMs));
-  if (open !== undefined) {
-    return askCard({
-      run,
-      name: beat.name,
-      createdAt,
-      phase: "open",
-      question: open,
-      detail: null,
-      answer: null,
-      withdrawal: null,
-    });
-  }
-  const answer = workflowAnswer(beat.result);
-  if (answer !== null) {
-    return askCard({
-      run,
-      name: beat.name,
-      createdAt,
-      phase: "answered",
-      question: null,
-      detail: null,
-      answer,
-      withdrawal: null,
-    });
-  }
-  const withdrawal = workflowWithdrawal(beat.result);
-  if (withdrawal !== null) {
-    return askCard({
-      run,
-      name: beat.name,
-      createdAt,
-      phase: "withdrawn",
-      question: null,
-      detail: null,
-      answer: null,
-      withdrawal,
-    });
-  }
-  if (beat.status === "completed") {
-    return askCard({
-      run,
-      name: beat.name,
-      createdAt,
-      phase: "expired",
-      question: null,
-      detail: beat.detail,
-      answer: null,
-      withdrawal: null,
-    });
-  }
-  return askCard({
-    run,
-    name: beat.name,
-    createdAt,
-    phase: "syncing",
-    question: null,
-    detail: beat.status === "failed" ? beat.detail : null,
-    answer: null,
-    withdrawal: null,
-  });
-}
-
-function projectRunTimeline(input: {
+function summaryFromRun(input: {
   readonly run: WorkflowRun;
   readonly questions: ReadonlyArray<WorkflowQuestion>;
   readonly detail: WorkflowRunDetail | undefined;
-}): ThreadWorkflowTimelineItem[] {
+}): ThreadWorkflowSummaryCard {
   const { run, detail } = input;
-  const open = new Map(input.questions.map((question) => [question.name, question]));
-  const items: ThreadWorkflowTimelineItem[] = [
-    {
-      cardKind: "run-started",
-      id: threadWorkflowCardId(run.runId, "start"),
-      createdAt: run.startedAt,
-      run,
-    },
-  ];
+  const openQuestion = input.questions[0] ?? null;
+  const steps = detail?.steps ?? [];
+  const totalCount = steps.length;
+  const doneCount = steps.filter((step) => step.status === "completed").length;
+
+  let latestStep: ThreadWorkflowLatestStep | null = null;
   if (detail !== undefined) {
-    const stepsByName = new Map(detail.steps.map((step) => [step.name, step]));
+    const stepsByName = new Map(steps.map((step) => [step.name, step]));
     const timeline = buildWorkflowTimeline({
       run,
-      steps: detail.steps,
+      steps,
       children: detail.children ?? [],
       nowMs: Date.parse(run.updatedAt),
     });
-    for (const row of timeline.rows) {
+    for (let index = timeline.rows.length - 1; index >= 0; index -= 1) {
+      const row = timeline.rows[index];
+      if (!row || row.kind === "sleep" || row.kind === "queue" || row.kind === "wait") continue;
       if (row.kind === "quick") {
-        for (const step of row.steps) {
-          if ((step.said?.trim() ?? "") === "") continue;
-          const beat: WorkflowBeat = {
-            kind: step.kind,
-            name: step.name,
-            status: step.status,
-            attempts: step.attempts,
-            detail: step.detail,
-            result: step.result,
-            said: step.said,
-            ahead: step.ahead,
-            startMs: Date.parse(step.startedAt),
-            endMs: Date.parse(step.endedAt ?? step.startedAt),
-            thread:
-              step.threadId === null
-                ? null
-                : { threadId: step.threadId, environmentId: step.environmentId },
-            childRun: null,
-            parallel: false,
-          };
-          items.push(milestoneFromBeat(run, beat, step));
-        }
-        continue;
+        const lastQuick = row.steps[row.steps.length - 1];
+        if (!lastQuick) continue;
+        latestStep = {
+          name: lastQuick.name,
+          status: lastQuick.status,
+          kind: lastQuick.kind === "agent" ? "agent" : "step",
+          said: workflowAgentSummary({
+            result: lastQuick.result,
+            said: lastQuick.said,
+          }).said,
+          detail: lastQuick.detail,
+        };
+        break;
       }
-      if (row.kind === "sleep" || row.kind === "queue" || row.kind === "wait") continue;
-      if (row.kind === "ask") {
-        const question = open.get(row.name);
-        open.delete(row.name);
-        items.push(askFromBeat(run, row, stepsByName.get(row.name), question));
-        continue;
-      }
-      if (row.kind === "run" || row.kind === "agent") {
-        items.push(milestoneFromBeat(run, row, stepsByName.get(row.name)));
-        continue;
-      }
-      if (row.kind === "step" && (row.status === "failed" || (row.said?.trim() ?? "") !== "")) {
-        items.push(milestoneFromBeat(run, row, stepsByName.get(row.name)));
-      }
+      const step = stepsByName.get(row.name);
+      latestStep = {
+        name: row.name,
+        status: row.status,
+        kind:
+          row.kind === "ask"
+            ? "ask"
+            : row.kind === "run"
+              ? "run"
+              : row.kind === "agent"
+                ? "agent"
+                : "step",
+        said:
+          row.kind === "ask"
+            ? (workflowAnswer(row.result)?.choice ?? step?.detail ?? null)
+            : workflowAgentSummary(row).said,
+        detail: row.detail ?? step?.detail ?? null,
+      };
+      break;
     }
+  } else if (run.progress?.step) {
+    latestStep = {
+      name: run.progress.step.name,
+      status: run.progress.step.status,
+      kind: "step",
+      said: null,
+      detail: run.detail,
+    };
   }
-  for (const question of open.values()) {
-    items.push(
-      askCard({
-        run,
-        name: question.name,
-        createdAt: question.askedAt,
-        phase: "open",
-        question,
-        detail: null,
-        answer: null,
-        withdrawal: null,
-      }),
-    );
-  }
-  if (run.status === "paused" && input.questions.length === 0) {
-    items.push({
-      cardKind: "run-paused",
-      id: threadWorkflowCardId(run.runId, "paused"),
-      createdAt: run.updatedAt,
-      run,
-    });
-  }
-  if (run.endedAt !== null) {
-    items.push({
-      cardKind: "run-ended",
-      id: threadWorkflowCardId(run.runId, "ended"),
-      createdAt: run.endedAt ?? run.updatedAt,
-      run,
-      result: detail?.run.result ?? run.result,
-    });
-  }
-  return items;
+
+  return {
+    cardKind: "run-summary",
+    id: `wf:${run.runId}:summary`,
+    createdAt: run.startedAt,
+    run,
+    openQuestion,
+    latestStep,
+    doneCount,
+    totalCount,
+    result: detail?.run.result ?? run.result,
+  };
 }
 
 /**
- * A thread's workflow runs as timeline cards, oldest first. A skipped run this session did not
- * start stays out. Without a run's steps, only its start, open questions, pause and end show.
+ * A thread's workflow runs as single rolling summary cards, oldest first. A skipped run this
+ * session did not start stays out.
  */
 export function projectThreadWorkflowTimeline(input: {
   readonly runs: ReadonlyArray<WorkflowRun>;
@@ -1588,18 +1381,18 @@ export function projectThreadWorkflowTimeline(input: {
     else list.push(question);
   }
   const items = input.runs.flatMap((run) => {
-    if (run.status === "skipped" && !input.startedRunIds.has(run.runId)) return [];
-    return projectRunTimeline({
-      run,
-      questions: questionsByRun.get(run.runId) ?? [],
-      detail: input.detailsByRunId.get(run.runId),
-    });
+    if (!isThreadVisibleWorkflowRun(run, input.startedRunIds)) return [];
+    return [
+      summaryFromRun({
+        run,
+        questions: questionsByRun.get(run.runId) ?? [],
+        detail: input.detailsByRunId.get(run.runId),
+      }),
+    ];
   });
   return items.sort(
     (left, right) =>
-      left.createdAt.localeCompare(right.createdAt) ||
-      TIMELINE_CARD_ORDER[left.cardKind] - TIMELINE_CARD_ORDER[right.cardKind] ||
-      left.id.localeCompare(right.id),
+      left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
   );
 }
 
@@ -1612,7 +1405,7 @@ export function threadWorkflowDetailRunIds(
   startedRunIds: ReadonlySet<string>,
   endedLimit = THREAD_WORKFLOW_ENDED_DETAIL_LIMIT,
 ): ReadonlyArray<string> {
-  const listed = runs.filter((run) => run.status !== "skipped" || startedRunIds.has(run.runId));
+  const listed = runs.filter((run) => isThreadVisibleWorkflowRun(run, startedRunIds));
   const open = listed.filter((run) => run.endedAt === null).map((run) => run.runId);
   const ended = listed
     .filter((run) => run.endedAt !== null)

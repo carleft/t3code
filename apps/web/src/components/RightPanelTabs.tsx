@@ -191,6 +191,8 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent where workflows are not offered. */
+  onAddWorkflows?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -202,6 +204,8 @@ export interface RightPanelTabsProps {
   deviceAvailable: boolean;
   subagentsAvailable?: boolean;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+  workflowsAvailable?: boolean;
+  workflowsStatus?: "approval" | "running" | null | undefined;
   sideChatAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
@@ -232,6 +236,7 @@ const SURFACE_DISABLED_REASONS = {
   pullRequests: msg("This thread has no linked items."),
   device: msg("Devices are only available from a thread."),
   subagents: msg("This thread has no subagents yet."),
+  workflows: msg("Workflows are turned off for this environment."),
   sideChat: msg("Side chats start after the first message."),
 } as const;
 
@@ -259,6 +264,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequests: msg("No linked items available."),
   device: msg("Available from a thread."),
   subagents: msg("No subagents in this thread yet."),
+  workflows: msg("Workflows are turned off."),
   sideChat: msg("Available after the first message."),
 } as const;
 
@@ -385,6 +391,8 @@ function RightPanelEmptyState(props: {
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent where workflows are not offered. */
+  onAddWorkflows?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -395,6 +403,7 @@ function RightPanelEmptyState(props: {
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
   subagentsAvailable: boolean;
+  workflowsAvailable: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
 }) {
@@ -472,6 +481,19 @@ function RightPanelEmptyState(props: {
             available: props.subagentsAvailable,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.subagents),
             onClick: props.onAddSubagents,
+          },
+        ]
+      : []),
+    ...(props.onAddWorkflows
+      ? [
+          {
+            label: msg("Workflows"),
+            description: msg("Watch and open durable workflows for this thread."),
+            icon: WorkflowIcon,
+            shortcut: "W",
+            available: props.workflowsAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.workflows),
+            onClick: props.onAddWorkflows,
           },
         ]
       : []),
@@ -685,6 +707,8 @@ function surfaceTitle(
       return resolve(msg("Linked items"));
     case "subagents":
       return resolve(msg("Subagents"));
+    case "workflows":
+      return resolve(msg("Workflows"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -778,6 +802,7 @@ function SurfaceIcon({
   environmentId,
   pullRequestStatusSeed,
   subagentsStatus,
+  workflowsStatus,
 }: {
   surface: RightPanelSurface;
   previewUrl: string | null;
@@ -786,6 +811,7 @@ function SurfaceIcon({
   environmentId: EnvironmentId | null;
   pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+  workflowsStatus?: "approval" | "running" | null | undefined;
 }) {
   switch (surface.kind) {
     case "preview":
@@ -824,6 +850,21 @@ function SurfaceIcon({
               className={cn(
                 "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
                 subagentsStatus === "running" ? "bg-muted-foreground" : "bg-info",
+              )}
+              aria-hidden
+            />
+          ) : null}
+        </>
+      );
+    case "workflows":
+      return (
+        <>
+          <WorkflowIcon className="size-3 shrink-0" />
+          {workflowsStatus ? (
+            <span
+              className={cn(
+                "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
+                workflowsStatus === "running" ? "bg-muted-foreground" : "bg-info",
               )}
               aria-hidden
             />
@@ -1116,6 +1157,7 @@ function RightPanelTab(
     environmentId: EnvironmentId | null;
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
     subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
+    workflowsStatus?: "approval" | "running" | null | undefined;
     renaming: boolean;
     canRename: boolean;
     ownsDesktopTitleBar: boolean;
@@ -1176,7 +1218,15 @@ function RightPanelTab(
         : props.subagentsStatus === "user_input"
           ? "needs input"
           : "running";
-  const tabActivityState = sideChatState ?? subagentsTabState;
+  const workflowsTabState =
+    surface.kind !== "workflows" ||
+    props.workflowsStatus === null ||
+    props.workflowsStatus === undefined
+      ? null
+      : props.workflowsStatus === "approval"
+        ? "needs approval"
+        : "running";
+  const tabActivityState = sideChatState ?? subagentsTabState ?? workflowsTabState;
   const content = (
     <>
       <PanelTabCloseButton label={gt`Close ${{ title }}`} onClick={() => onClose(surface)}>
@@ -1188,6 +1238,7 @@ function RightPanelTab(
           environmentId={props.environmentId}
           pullRequestStatusSeed={props.pullRequestStatusSeed}
           subagentsStatus={props.subagentsStatus}
+          workflowsStatus={props.workflowsStatus}
         />
         {props.pending ? (
           <span
@@ -1467,6 +1518,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             available: props.subagentsAvailable === true,
             disabledReason: messages(SURFACE_DISABLED_REASONS.subagents),
             onClick: props.onAddSubagents,
+          },
+        ]
+      : []),
+    ...(props.onAddWorkflows
+      ? [
+          {
+            label: msg("Workflows"),
+            icon: WorkflowIcon,
+            shortcut: "W",
+            available: props.workflowsAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.workflows),
+            onClick: props.onAddWorkflows,
           },
         ]
       : []),
@@ -1847,6 +1910,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       environmentId={props.environmentId}
                       pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
                       subagentsStatus={props.subagentsStatus}
+                      workflowsStatus={props.workflowsStatus}
                       renaming={renamingDevice === surface.id}
                       canRename={props.onRenameDevice !== undefined}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
@@ -2023,6 +2087,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
+            onAddWorkflows={props.onAddWorkflows}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
@@ -2032,6 +2097,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             pullRequestsAvailable={props.pullRequestsAvailable}
             deviceAvailable={props.deviceAvailable}
             subagentsAvailable={props.subagentsAvailable === true}
+            workflowsAvailable={props.workflowsAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
           />

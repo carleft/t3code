@@ -297,8 +297,6 @@ interface MessagesTimelineProps {
   listRef: React.RefObject<LegendListRef | null>;
   /** Milestone cards for workflow runs about this thread. Guest timelines leave this empty. */
   workflowItems?: ReadonlyArray<ThreadWorkflowTimelineItem>;
-  /** The banner writes a row id here; the list scrolls that card into view. */
-  workflowCardLocatorRef?: { current: ((rowId: string) => void) | null };
   onOpenWorkflowRun?: ((runId: string, title: string) => void) | null;
   timelineEntries: ReadonlyArray<TimelineEntry>;
   latestRun: TimelineLatestRun | null;
@@ -435,7 +433,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingRequestId = null,
   listRef,
   workflowItems = EMPTY_WORKFLOW_ITEMS,
-  workflowCardLocatorRef,
   onOpenWorkflowRun = null,
   timelineEntries,
   findOpen = false,
@@ -770,22 +767,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
   const timelineRows = interleaveWorkflowTimelineRows(rawRows, workflowItems);
   const rows = useStableRows(timelineRows, listIdentityKey);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the workflow banner scrolls this virtual list to a card by id
-  useLayoutEffect(() => {
-    if (workflowCardLocatorRef === undefined) return;
-    workflowCardLocatorRef.current = (rowId: string) => {
-      const index = rows.findIndex((row) => row.id === rowId);
-      if (index < 0) return;
-      void listRef.current?.scrollToIndex({
-        index,
-        animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-        viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-      });
-    };
-    return () => {
-      workflowCardLocatorRef.current = null;
-    };
-  }, [rows, listRef, workflowCardLocatorRef]);
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(

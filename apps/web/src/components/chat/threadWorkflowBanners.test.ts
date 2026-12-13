@@ -1,8 +1,8 @@
 import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { workflowStatusDotClass } from "./ThreadWorkflowTimelineCard";
 import {
-  latestThreadWorkflowCardId,
   threadWorkflowBannerNotices,
   threadWorkflowNotices,
   threadWorkflowSeen,
@@ -208,16 +208,44 @@ describe("threadWorkflowBannerNotices", () => {
     ).toEqual([]);
   });
 
-  it("finds the newest card of one run", () => {
+  it("hides the status dot for a completed run", () => {
     expect(
-      latestThreadWorkflowCardId(
-        [
-          { id: "wf:a:start", run: { runId: "a" } },
-          { id: "wf:b:start", run: { runId: "b" } },
-          { id: "wf:a:ended", run: { runId: "a" } },
-        ],
-        "a",
-      ),
-    ).toBe("wf:a:ended");
+      workflowStatusDotClass({
+        run: { status: "completed", endedAt: "2026-01-01T00:01:00.000Z" },
+        hasOpenQuestion: false,
+        latestStepFailed: false,
+      }),
+    ).toBe("");
+  });
+
+  it("keeps dots for work in progress, questions, failures, and other endings", () => {
+    expect(
+      workflowStatusDotClass({
+        run: { status: "running", endedAt: null },
+        hasOpenQuestion: false,
+        latestStepFailed: false,
+      }),
+    ).toBe("bg-info");
+    expect(
+      workflowStatusDotClass({
+        run: { status: "running", endedAt: null },
+        hasOpenQuestion: true,
+        latestStepFailed: false,
+      }),
+    ).toBe("bg-info");
+    expect(
+      workflowStatusDotClass({
+        run: { status: "paused", endedAt: null },
+        hasOpenQuestion: false,
+        latestStepFailed: false,
+      }),
+    ).toBe("bg-destructive");
+    expect(
+      workflowStatusDotClass({
+        run: { status: "cancelled", endedAt: "2026-01-01T00:01:00.000Z" },
+        hasOpenQuestion: false,
+        latestStepFailed: false,
+      }),
+    ).toBe("bg-muted-foreground");
   });
 });
