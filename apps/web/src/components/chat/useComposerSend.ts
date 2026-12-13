@@ -74,7 +74,7 @@ import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
-import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
+import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
@@ -135,7 +135,6 @@ import {
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { buildWorkflowLaunchPayload } from "./workflowLaunchPayload";
 import { readWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
   countPreparingComposerImages,
@@ -325,44 +324,43 @@ interface ComposerSendInput {
   }) => Promise<AtomCommandResult<void, unknown>>;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
-  /** The workflow this composer would start instead of a turn, and what it must send. */
+  /** The workflow switch for this thread. The message still goes to the conversation agent. */
   readonly workflowLaunch: WorkflowLaunchDraft | null;
-  /** Where the run's tab opens, in the panel of the thread the composer is on. */
-  readonly onWorkflowRunStarted: (runId: string, title: string) => void;
 }
 
-function workflowStartRefusal(
-  sendCtx:
-    | {
-        readonly images: ReadonlyArray<unknown>;
-        readonly files: ReadonlyArray<unknown>;
-        readonly terminalContexts: ReadonlyArray<unknown>;
-        readonly previewAnnotations: ReadonlyArray<unknown>;
-        readonly reviewComments: ReadonlyArray<unknown>;
-        readonly threadContexts: ReadonlyArray<unknown>;
-        readonly environmentContexts: ReadonlyArray<unknown>;
-        readonly multipleModelSelections: ReadonlyArray<unknown> | null;
-      }
-    | undefined,
-  environmentId: EnvironmentId,
-  editingQueued: boolean,
-): "start" | "queued" | "attachments" | "models" | "off" | "unknown" {
-  if (editingQueued) return "queued";
-  if (!readWorkflowEnvironmentIds().includes(environmentId)) return "off";
-  if (sendCtx === undefined) return "unknown";
-  if (sendCtx.multipleModelSelections !== null) return "models";
+const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
+
+/** The launch to send with this turn, or a reason the switch cannot ride along. */
+function workflowLaunchForSend(input: {
+  readonly workflowLaunch: WorkflowLaunchDraft | null;
+  readonly environmentId: EnvironmentId;
+  readonly text: string;
+  readonly planMode: boolean;
+  readonly sideChat: boolean;
+  readonly answering: boolean;
+  readonly editingQueued: boolean;
+  readonly multipleModels: boolean;
+  readonly directAnnotation: boolean;
+  readonly workflowNames: ReadonlyArray<string> | null;
+}): { readonly workflow: string } | "off" | "missing" | null {
+  const launch = input.workflowLaunch;
   if (
-    sendCtx.images.length > 0 ||
-    sendCtx.files.length > 0 ||
-    sendCtx.terminalContexts.length > 0 ||
-    sendCtx.previewAnnotations.length > 0 ||
-    sendCtx.reviewComments.length > 0 ||
-    sendCtx.threadContexts.length > 0 ||
-    sendCtx.environmentContexts.length > 0
+    launch === null ||
+    input.directAnnotation ||
+    input.sideChat ||
+    input.answering ||
+    input.editingQueued ||
+    input.planMode ||
+    input.multipleModels ||
+    SLASH_COMMAND.test(input.text)
   ) {
-    return "attachments";
+    return null;
   }
-  return "start";
+  if (!readWorkflowEnvironmentIds().includes(input.environmentId)) return "off";
+  if (input.workflowNames !== null && !input.workflowNames.includes(launch.workflow)) {
+    return "missing";
+  }
+  return { workflow: launch.workflow };
 }
 
 /**
@@ -448,7 +446,6 @@ export function useComposerSend(input: ComposerSendInput) {
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
     workflowLaunch,
-    onWorkflowRunStarted,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
@@ -466,11 +463,8 @@ export function useComposerSend(input: ComposerSendInput) {
   const refreshLocalStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, {
     reportFailure: false,
   });
-  const startWorkflowRun = useAtomCommand(serverEnvironment.startWorkflowRun, {
-    label: "workflow start",
-    reportFailure: false,
-  });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
+  const setWorkflowLaunch = useComposerDraftStore((store) => store.setWorkflowLaunch);
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
   const sendToMultipleModels = useMultipleModelSend({
     environmentId,
@@ -497,84 +491,6 @@ export function useComposerSend(input: ComposerSendInput) {
     pendingApprovalsRef.current = pendingApprovals;
     respondingRequestIdsRef.current = respondingRequestIds;
   }, [pendingApprovals, respondingRequestIds]);
-
-  // One key per press, so a retry of the same press returns the same run. Success clears it.
-  // The thread id is part of the fingerprint, so switching threads starts a new run.
-  const workflowStartKeyRef = useRef<{ readonly key: string; readonly draft: string } | null>(null);
-
-  /**
-   * Starts the picked workflow about this thread. Nothing here creates a provider turn: the
-   * text becomes the workflow's own field, and the run shows in the thread's panel.
-   */
-  const startWorkflowFromComposer = async (
-    launch: WorkflowLaunchDraft,
-    text: string,
-  ): Promise<void> => {
-    if (!activeThread || !activeProject) return;
-    const snapshot = appAtomRegistry.get(
-      serverEnvironment.workflowsLive({ environmentId, input: {} }),
-    );
-    const listed = AsyncResult.getOrElse(snapshot, () => null);
-    const workflow = listed?.workflows.find((candidate) => candidate.name === launch.workflow);
-    if (workflow === undefined && listed !== null) {
-      setThreadError(
-        activeThread.id,
-        m(msg`This machine no longer has a workflow named "${{ workflow: launch.workflow }}".`),
-      );
-      return;
-    }
-    const payload = buildWorkflowLaunchPayload({
-      draft: launch,
-      payloadSchema: workflow?.payloadSchema,
-      text,
-      workspaceCwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
-      threadId: activeThread.id,
-    });
-    if (!payload.ok) {
-      setThreadError(activeThread.id, payload.reason);
-      return;
-    }
-    const title = text.trim().slice(0, 80) || launch.workflow;
-    const fingerprint = JSON.stringify([routeThreadKey, launch, payload.input]);
-    const previous = workflowStartKeyRef.current;
-    const idempotencyKey =
-      previous !== null && previous.draft === fingerprint ? previous.key : randomUUID();
-    workflowStartKeyRef.current = { key: idempotencyKey, draft: fingerprint };
-    sendInFlightRef.current = true;
-    const started = await startWorkflowRun({
-      environmentId,
-      input: {
-        workflow: launch.workflow,
-        input: payload.input,
-        idempotencyKey,
-        subject: {
-          kind: "thread",
-          key: activeThread.id,
-          address: { threadId: activeThread.id },
-          title: activeThread.title,
-          url: null,
-        },
-      },
-    }).finally(() => {
-      sendInFlightRef.current = false;
-    });
-    if (started._tag === "Failure") {
-      setThreadError(
-        activeThread.id,
-        thrownErrorMessage(squashAtomCommandFailure(started), m) ??
-          m(msg("Could not start the workflow.")),
-      );
-      return;
-    }
-    workflowStartKeyRef.current = null;
-    // The mode stays on, so the next message can start another run of the same workflow.
-    setComposerDraftPrompt(composerDraftTarget, "");
-    if (currentRouteThreadKeyRef.current === routeThreadKey) {
-      promptRef.current = "";
-      composerRef.current?.resetCursorState();
-    }
-    onWorkflowRunStarted(started.value.runId, title);
-  };
 
   const onSend = async (
     e?: { preventDefault: () => void },
@@ -713,43 +629,6 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
       );
       return;
-    }
-    // A workflow starts a run about this thread instead of a turn in it, so it comes before
-    // anything that would turn the text into a provider message. Attachments, several models,
-    // a queued edit, or workflows turned off keep the send on that other path.
-    if (
-      workflowLaunch !== null &&
-      !directAnnotation &&
-      sideChatCommand === null &&
-      !answeringQuestion
-    ) {
-      const refusal = workflowStartRefusal(sendCtx, environmentId, queuedRunEdit.isEditing);
-      if (refusal === "start") {
-        await startWorkflowFromComposer(workflowLaunch, promptAtSend);
-        return;
-      }
-      if (refusal === "attachments" || refusal === "models" || refusal === "off") {
-        toastManager.add(
-          stackedThreadToast({
-            type: "warning",
-            title: m(msg("Workflow not started")),
-            description:
-              refusal === "attachments"
-                ? m(
-                    msg(
-                      "Attachments stay on this message. A workflow cannot start while they are attached.",
-                    ),
-                  )
-                : refusal === "models"
-                  ? m(
-                      msg(
-                        "This send uses the selected models. A workflow cannot start together with them.",
-                      ),
-                    )
-                  : m(msg("Workflows are off on this machine, so this does not start a workflow.")),
-          }),
-        );
-      }
     }
     const heldForImages = directAnnotation ? null : holdComposerSend(composerDraftTarget);
     if (heldForImages) {
@@ -946,16 +825,6 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     if (!sendCtx?.providerAvailable && !queuedRunEdit.isEditing) {
       notifyDirectAnnotationAttached();
-      // A workflow does not need a provider, but the normal message it fell through to does.
-      if (workflowLaunch !== null) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "warning",
-            title: m(msg("Message not sent")),
-            description: m(msg("Enable a provider in Settings to send a message.")),
-          }),
-        );
-      }
       return;
     }
     if (!sendCtx) return;
@@ -1385,6 +1254,37 @@ export function useComposerSend(input: ComposerSendInput) {
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       return composerDraftContentChanged(draftBeforePreparation, draft);
     };
+    const listedWorkflows = AsyncResult.getOrElse(
+      appAtomRegistry.get(serverEnvironment.workflowsLive({ environmentId, input: {} })),
+      () => null,
+    );
+    const attachedWorkflow = workflowLaunchForSend({
+      workflowLaunch,
+      environmentId,
+      text: outgoingMessageText,
+      planMode: activeThread.interactionMode === "plan" || draftThread?.interactionMode === "plan",
+      sideChat: false,
+      answering: false,
+      editingQueued: false,
+      multipleModels: multipleModelSelections !== null,
+      directAnnotation: directAnnotation !== undefined,
+      workflowNames:
+        listedWorkflows === null
+          ? null
+          : listedWorkflows.workflows.map((workflow) => workflow.name),
+    });
+    if (attachedWorkflow === "off" || attachedWorkflow === "missing") {
+      setWorkflowLaunch(composerDraftTarget, null);
+      setThreadError(
+        activeThread.id,
+        attachedWorkflow === "off"
+          ? m(msg("Workflows are turned off on this server."))
+          : m(
+              msg`This machine no longer has a workflow named "${{ workflow: workflowLaunch?.workflow ?? "" }}".`,
+            ),
+      );
+      return;
+    }
     sendInFlightRef.current = true;
     const sendGeneration = ++composerSendGenerationRef.current;
     const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
@@ -1851,6 +1751,7 @@ export function useComposerSend(input: ComposerSendInput) {
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
+          ...(attachedWorkflow === null ? {} : { workflowLaunch: attachedWorkflow }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
         },
@@ -1940,6 +1841,15 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     if (failure !== null) {
+      if (workflowLaunch !== null) {
+        const refused = thrownErrorMessage(squashAtomCommandFailure(failure), m) ?? "";
+        if (
+          refused.includes("no longer has a workflow") ||
+          refused.includes("Workflows are turned off")
+        ) {
+          setWorkflowLaunch(composerDraftTarget, null);
+        }
+      }
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
         restoreFailedDraftThread(

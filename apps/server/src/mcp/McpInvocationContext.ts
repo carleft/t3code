@@ -245,6 +245,20 @@ export const hiddenFromThreads = (): boolean => {
 };
 
 /**
+ * `McpSchema.EnabledWhen` for workflow tools. Outside clients stay as they are. A thread sees
+ * them only while Labs Workflows is on and the caller is not a delegated child. Discovery only.
+ */
+export const workflowToolsForThreads = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope === undefined ||
+    scope.thread === undefined ||
+    (scope.workflows === true && scope.thread.subagent !== true)
+  );
+};
+
+/**
  * `McpSchema.EnabledWhen` for tools one environment calls on another over a link, which no agent
  * and no other outside client is offered. Discovery only: the handler refuses the call too.
  */

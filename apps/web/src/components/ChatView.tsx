@@ -3045,17 +3045,21 @@ export default function ChatView(props: ChatViewProps) {
     !queuedRunEdit.isEditing;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
-  // A workflow takes the composer text as its own field, so anything the text belongs to
-  // instead of the next send keeps the chip closed.
-  const workflowLaunchDisabledReason =
-    pendingUserInputs.length > 0
-      ? gt`Answer the question first; a workflow cannot start from this message.`
-      : queuedRunEdit.isEditing
-        ? gt`Save or discard the queued message before starting a workflow.`
-        : multipleModelSelections !== null
-          ? gt`Starting several models at once cannot start a workflow.`
-          : composerHasAttachments
-            ? gt`Remove the attachments to start a workflow from this message.`
+  const workflowPlanMode =
+    (serverThread?.interactionMode ?? draftThread?.interactionMode) === "plan";
+  const workflowLaunchDisabledReason = !readEnvironmentScope(
+    environmentId,
+    AuthOrchestrationOperateScope,
+  )
+    ? gt`This connection cannot start workflows.`
+    : workflowPlanMode
+      ? gt`Plan mode is read-only. Leave Plan mode to start a workflow.`
+      : pendingUserInputs.length > 0
+        ? gt`Answer the question first; a workflow cannot start from this message.`
+        : queuedRunEdit.isEditing
+          ? gt`Save or discard the queued message before starting a workflow.`
+          : multipleModelSelections !== null
+            ? gt`Starting several models at once cannot start a workflow.`
             : null;
   const setWorkflowLaunchStable = useStableCallback((next: WorkflowLaunchDraft | null) =>
     setWorkflowLaunch(composerDraftTarget, next),
@@ -3635,10 +3639,6 @@ export default function ChatView(props: ChatViewProps) {
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
     workflowLaunch,
-    onWorkflowRunStarted: (runId: string, title: string) => {
-      threadWorkflows.markStarted(runId);
-      openWorkflowRunInPanel(runId, title);
-    },
   });
 
   const onWorktreeSetupWorkLocally = () => {

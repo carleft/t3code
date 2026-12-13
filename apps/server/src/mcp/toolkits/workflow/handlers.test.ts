@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -20,12 +21,13 @@ const supervised = { sessionId: "session-2", label: "Bot", access: "approval-req
 const handlersWith = (
   workflows: Partial<Workflows.Workflows["Service"]>,
   scope: Partial<McpInvocationContext.McpInvocationScope> = {},
+  threads: Layer.Layer<ThreadManagement.ThreadManagementService> = McpToolAccessTestkit.liveThreadsLayer,
 ) =>
   McpToolAccess.HandlersLayer.layer(WorkflowHandlers.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         NodeCrypto.layer,
-        McpToolAccessTestkit.liveThreadsLayer,
+        threads,
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("environment:workflow"),
           requestNamespace: "client:workflow",
@@ -136,7 +138,7 @@ it.effect("under an administrator's ceiling, a caller at the ceiling starts runs
 );
 
 it.effect(
-  "the server refuses a thread's call, so no answer sent through the tool lacks a client",
+  "a thread does not see workflow tools while Workflows is off, so no answer lacks a client",
   () =>
     Effect.gen(function* () {
       const named: Array<string | undefined> = [];
@@ -248,5 +250,156 @@ it.effect("a paged list asks for one run more than its limit to say whether more
     expect(yield* listed({ limit: 3, before: "r0" })).toEqual({ runs, more: false });
     expect(yield* listed({})).toEqual({ runs });
     expect(asked).toEqual([{ limit: 3 }, { limit: 4, before: "r0" }, {}]);
+  }),
+);
+
+const grantThread = {
+  threadId: ThreadId.make("thread:grant"),
+  providerSessionId: "provider:grant",
+  providerInstanceId: ProviderInstanceId.make("codex"),
+};
+
+const grantScope = {
+  thread: grantThread,
+  client: undefined,
+  workflows: true,
+} as const;
+
+const threadsWithRun = (
+  shell: Parameters<typeof McpToolAccessTestkit.liveThreadShell>[1],
+  runs: ReadonlyArray<unknown>,
+) =>
+  Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadShell: (threadId) =>
+      Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId, shell)),
+    getThreadRecords: () => Effect.succeed({ runs } as never),
+  });
+
+it.effect("a thread start binds that thread when no subject is given", () =>
+  Effect.gen(function* () {
+    const started: Array<unknown> = [];
+    const result = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "trial",
+      input: { task: "ship it" },
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          {
+            start: (_name, _input, options) =>
+              Effect.sync(() => (started.push(options), { runId: "run-1" })),
+            get: () => Effect.succeed(emptyRun),
+          },
+          grantScope,
+        ),
+      ),
+    );
+    expect(result).toEqual({ steps: [], references: [] });
+    expect(started).toEqual([
+      {
+        idempotencyKey: "trial",
+        subject: {
+          kind: "thread",
+          key: "thread:grant",
+          address: { threadId: "thread:grant" },
+          title: "thread:grant",
+          url: null,
+        },
+      },
+    ]);
+  }),
+);
+
+it.effect("a thread below full access can start the workflow its running turn was granted", () =>
+  Effect.gen(function* () {
+    const started: Array<string> = [];
+    const workflows = {
+      start: (name: string) => Effect.sync(() => (started.push(name), { runId: "wf-1" })),
+      get: () => Effect.succeed(emptyRun),
+      signal: () => Effect.succeed("delivered" as const),
+    };
+    const threads = threadsWithRun({ runtimeMode: "auto", interactionMode: "default" }, [
+      { status: "running", workflowLaunch: { workflow: "review", idempotencyKey: "key-1" } },
+    ]);
+    const granted = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(Effect.provide(handlersWith(workflows, grantScope, threads)));
+    expect(granted).toEqual({ steps: [], references: [] });
+    expect(started).toEqual(["review"]);
+
+    const mismatched = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "other",
+    }).pipe(Effect.provide(handlersWith(workflows, grantScope, threads)));
+    expect(mismatched).toMatchObject({ code: "capability_denied" });
+
+    const signaled = yield* call({
+      action: "signal",
+      runId: "run-1",
+      wait: "review",
+      value: { choice: "yes" },
+    }).pipe(Effect.provide(handlersWith(workflows, grantScope, threads)));
+    expect(signaled).toMatchObject({ code: "capability_denied" });
+
+    const elsewhere = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+      subject: "thread:other",
+    }).pipe(Effect.provide(handlersWith(workflows, grantScope, threads)));
+    expect(elsewhere).toMatchObject({ code: "capability_denied" });
+    expect(started).toEqual(["review"]);
+  }),
+);
+
+it.effect("plan mode cannot use the workflow start grant", () =>
+  Effect.gen(function* () {
+    const threads = threadsWithRun({ runtimeMode: "full-access", interactionMode: "plan" }, [
+      { status: "running", workflowLaunch: { workflow: "review", idempotencyKey: "key-1" } },
+    ]);
+    const refused = yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "key-1",
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          {
+            start: () => Effect.succeed({ runId: "wf-1" }),
+            get: () => Effect.succeed(emptyRun),
+          },
+          grantScope,
+          threads,
+        ),
+      ),
+    );
+    expect(refused).toMatchObject({ code: "capability_denied" });
+  }),
+);
+
+it.effect("a thread signal is answered as that thread", () =>
+  Effect.gen(function* () {
+    const named: Array<string | undefined> = [];
+    yield* call({
+      action: "signal",
+      runId: "run-1",
+      wait: "review",
+      value: { choice: "Yes" },
+    }).pipe(
+      Effect.provide(
+        handlersWith(
+          {
+            signal: (_address, _value, options) =>
+              Effect.sync(() => (named.push(options.answeredBy), "delivered" as const)),
+          },
+          grantScope,
+        ),
+      ),
+    );
+    expect(named).toEqual(["thread thread:grant"]);
   }),
 );

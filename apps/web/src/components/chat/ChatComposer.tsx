@@ -360,8 +360,6 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
-import { ComposerWorkflowLaunchBar } from "./ComposerWorkflowControl";
-import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -1541,15 +1539,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     hiddenBlockCount: expandedControlsHiddenBlockCount,
     iconOnlyBlockCount: expandedControlsIconOnlyBlockCount,
   } = useRestingComposerControlsLayout(null, true);
-  const workflowsEnabled = useWorkflowEnvironmentIds().includes(environmentId);
-  // An empty composer can still start a workflow that takes no message, or only form fields.
-  const workflowCanRun =
-    workflowsEnabled && workflowLaunch !== null && workflowLaunchDisabledReason === null;
-  const hasMessageToSend =
-    composerSendState.hasSendableContent || messageHasPreparingImages || workflowCanRun;
+  const hasMessageToSend = composerSendState.hasSendableContent || messageHasPreparingImages;
   const showResumeAction =
     canResume &&
-    !workflowCanRun &&
     !composerDraftHasUserContent(composerDraft) &&
     !messageHasPreparingImages &&
     !isEditingQueuedMessage;
@@ -1558,7 +1550,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isSendBusy ||
     composerSendHeld ||
     isSendDisabled ||
-    (noProviderAvailable && !workflowCanRun) ||
+    noProviderAvailable ||
     projectSelectionRequired ||
     environmentUnavailable !== null ||
     (!hasMessageToSend && !showResumeAction);
@@ -1566,11 +1558,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ? gt`Sending when ready`
     : showResumeAction
       ? gt`Resume thread`
-      : workflowCanRun
-        ? gt`Run workflow`
-        : props.resumeCompactionTokens !== null && !props.keepFullHistory
-          ? gt`Open composer to compact and send`
-          : gt`Send message`;
+      : props.resumeCompactionTokens !== null && !props.keepFullHistory
+        ? gt`Open composer to compact and send`
+        : gt`Send message`;
   const showMobilePendingAnswerActions =
     isMobileViewport && !isComposerCollapsedMobile && activePendingProgress !== null;
 
@@ -2356,7 +2346,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
   const submissionBlocked = isComposerSubmissionBlocked({
     submissionTarget,
-    noProviderAvailable: noProviderAvailable && !workflowCanRun,
+    noProviderAvailable,
     sendDisabledReason,
     attachmentBlockReason,
     environmentUnavailable: environmentUnavailable !== null,
@@ -2376,8 +2366,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (speechInput.preparing ? gt`Preparing voice input` : null);
   const primaryActionEnvironmentUnavailable =
     environmentUnavailable !== null ||
-    (!activePendingProgress &&
-      (projectSelectionRequired || (noProviderAvailable && !workflowCanRun)));
+    (!activePendingProgress && (projectSelectionRequired || noProviderAvailable));
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
@@ -4754,16 +4743,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
               {composerAttachmentFileList}
 
-              {workflowLaunch === null || !workflowsEnabled ? null : (
-                <ComposerWorkflowLaunchBar
-                  environmentId={environmentId}
-                  workflowLaunch={workflowLaunch}
-                  workspaceCwd={gitCwd}
-                  onChange={onWorkflowLaunchChange}
-                  onClose={() => onWorkflowLaunchChange(null)}
-                />
-              )}
-
               <div
                 className={cn(
                   "relative transition-opacity duration-150",
@@ -4970,7 +4949,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
                     isPreparingWorktree={isPreparingWorktree}
                     hasSendableContent={hasMessageToSend || voiceInputActive}
-                    launchingWorkflow={workflowCanRun}
                     canResume={showResumeAction}
                     preserveComposerFocusOnPointerDown={isMobileViewport}
                     isEditingQueuedMessage={isEditingQueuedMessage}

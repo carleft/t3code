@@ -358,10 +358,6 @@ type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
 const PersistedWorkflowLaunch = Schema.Struct({
   workflow: Schema.String,
-  /** Raw field values the person typed, keyed by the payload's property. */
-  fields: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  /** A JSON object that replaces the whole payload, for what the form cannot show. */
-  json: Schema.optionalKey(Schema.String),
 });
 type PersistedWorkflowLaunch = typeof PersistedWorkflowLaunch.Type;
 
@@ -513,19 +509,13 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
-  /** Starting a durable workflow instead of a turn, with what the person filled in. */
+  /** The workflow this thread's next messages ask the agent to start. */
   workflowLaunch: WorkflowLaunchDraft | null;
 }
 
-/**
- * The workflow the composer would start, and what it sends. `fields` and `json` are what the
- * person typed, kept raw so a half-typed number stays theirs; the payload itself is built at
- * send time from the workflow's own `payloadSchema`.
- */
+/** The workflow switch for one thread. The agent builds the payload; only the name is kept. */
 export interface WorkflowLaunchDraft {
   readonly workflow: string;
-  readonly fields?: Readonly<Record<string, string>>;
-  readonly json?: string;
 }
 
 export function composerDraftHasUserContent(
@@ -2221,28 +2211,12 @@ function normalizePersistedDraftThreads(
 const isThreadGroup = Schema.is(ThreadGroup);
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
 
-/** A workflow name and the raw values typed for it; anything else is not a workflow launch. */
+/** A workflow name. Older drafts also stored fields and JSON; those are dropped. */
 function normalizePersistedWorkflowLaunch(value: unknown): WorkflowLaunchDraft | null {
   if (!value || typeof value !== "object") return null;
-  const candidate = value as { workflow?: unknown; fields?: unknown; json?: unknown };
-  if (typeof candidate.workflow !== "string" || candidate.workflow.trim().length === 0) {
-    return null;
-  }
-  const fields: Record<string, string> = {};
-  if (
-    candidate.fields &&
-    typeof candidate.fields === "object" &&
-    !Array.isArray(candidate.fields)
-  ) {
-    for (const [key, entry] of Object.entries(candidate.fields)) {
-      if (typeof entry === "string") fields[key] = entry;
-    }
-  }
-  return {
-    workflow: candidate.workflow,
-    ...(Object.keys(fields).length > 0 ? { fields } : {}),
-    ...(typeof candidate.json === "string" ? { json: candidate.json } : {}),
-  };
+  const workflow = (value as { workflow?: unknown }).workflow;
+  if (typeof workflow !== "string" || workflow.trim().length === 0) return null;
+  return { workflow };
 }
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
@@ -2646,17 +2620,7 @@ export function partializeComposerDraftStoreState(
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
       ...(draft.workflowLaunch
-        ? {
-            workflowLaunch: {
-              workflow: draft.workflowLaunch.workflow,
-              ...(draft.workflowLaunch.fields
-                ? { fields: { ...draft.workflowLaunch.fields } }
-                : {}),
-              ...(draft.workflowLaunch.json === undefined
-                ? {}
-                : { json: draft.workflowLaunch.json }),
-            },
-          }
+        ? { workflowLaunch: { workflow: draft.workflowLaunch.workflow } }
         : {}),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
@@ -3788,10 +3752,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
-          const next =
-            workflowLaunch === null || workflowLaunch.workflow.trim().length === 0
-              ? null
-              : workflowLaunch;
+          const name = workflowLaunch?.workflow.trim() ?? "";
+          const next = workflowLaunch === null || name.length === 0 ? null : { workflow: name };
           set((state) => {
             const existing = state.draftsByThreadKey[threadKey];
             if (!existing && next === null) {

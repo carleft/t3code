@@ -1550,6 +1550,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   return Workflows.of({
     start,
     hooks: Effect.succeed(hooks.map(({ workflow, name, path }) => ({ workflow, name, path }))),
+    summaries: Effect.succeed(summaries),
     // A cancelled run whose cleanup has not worked yet still needs its version to run it.
     unfinished: Effect.map(
       Effect.all([store.unfinished, store.runsToEnd(END_STEP, END_TRIES)]),

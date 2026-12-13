@@ -4,6 +4,7 @@ import {
   WorkflowQuestion,
   type WorkflowRunReference,
   type WorkflowRunsAboutInput,
+  type WorkflowSummary,
   applyWorkflowRunsUpdate,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
@@ -182,6 +183,11 @@ export class Workflows extends Context.Service<
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;
     /**
+     * The workflows registered in memory, newest version of each. Empty while none are loaded.
+     * Read-only and already computed, so a request never blocks on disk.
+     */
+    readonly summaries: Effect.Effect<ReadonlyArray<WorkflowSummary>>;
+    /**
      * Start the run a request to a hook asks for. Nothing, for a hook or token that is not known.
      * `deliveryId` names the delivery when its carrier vouches for one, so its retry is one run.
      * A hook starts a bounded number of new runs a minute and is busy past that.
@@ -244,6 +250,7 @@ export const disabled = Workflows.of({
   questions: Effect.succeed([]),
   unfinished: Effect.succeed([]),
   hooks: Effect.succeed([]),
+  summaries: Effect.succeed([]),
   deliver: Effect.fn("Workflows.deliver")(function* () {
     return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
   }),

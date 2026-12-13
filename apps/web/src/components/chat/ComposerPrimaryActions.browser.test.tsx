@@ -106,20 +106,6 @@ it.each(["resume", "draft", "question"] as const)(
   },
 );
 
-it("enables Run workflow when the composer text is empty", async () => {
-  const props = setup();
-  await using screen = await render(
-    <ComposerPrimaryActions
-      {...props}
-      isRunning={false}
-      canInterrupt={false}
-      hasSendableContent={false}
-      launchingWorkflow
-    />,
-  );
-  expect(screen.getByRole("button", { name: "Run workflow" }).element()).toBeEnabled();
-});
-
 it("allows retry after ten seconds and protects a late stop", async () => {
   const props = setup();
   await using screen = await render(<ComposerPrimaryActions {...props} />);

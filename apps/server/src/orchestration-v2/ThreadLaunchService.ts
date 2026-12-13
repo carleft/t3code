@@ -10,6 +10,7 @@ import {
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
   type OrchestrationV2DelegatedFrom,
+  type OrchestrationV2WorkflowLaunch,
   type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThreadNativeMetadata,
@@ -100,6 +101,8 @@ export interface ThreadLaunchInitialMessage {
   readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
   /** Ask the first run for a result as data matching this JSON Schema. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
+  /** Start a durable workflow from the first run. The server fills the schema and the key. */
+  readonly workflowLaunch?: OrchestrationV2WorkflowLaunch | undefined;
 }
 
 export interface ThreadLaunchInput {
@@ -1625,6 +1628,9 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.outputSchema === undefined
                 ? {}
                 : { outputSchema: input.initialMessage.outputSchema }),
+              ...(input.initialMessage.workflowLaunch === undefined
+                ? {}
+                : { workflowLaunch: input.initialMessage.workflowLaunch }),
               ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
             };
       const claimDispatch =
@@ -1944,6 +1950,7 @@ const make = Effect.gen(function* () {
                 attachments: message.attachments,
                 ...(message.context ? { context: message.context } : {}),
                 ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
+                ...(run.workflowLaunch === undefined ? {} : { workflowLaunch: run.workflowLaunch }),
               },
             }),
       },

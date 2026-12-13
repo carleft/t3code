@@ -17,7 +17,7 @@ const ExactName = Schema.String.check(
 
 const WorkflowTool = Tool.make("t3_workflow", {
   description:
-    "Durable workflow runs on this server. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, newest first, by `status`, `tag` and `subject` (the web address or thread id a run is about); page with `limit` and `before` (the last run's id), and `more` says whether older runs follow (a page lists a skipped run no other run invoked only by `status`). read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the URL paths that start runs. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel.",
+    "Durable workflow runs on this server. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, newest first, by `status`, `tag` and `subject` (the web address or thread id a run is about); page with `limit` and `before` (the last run's id), and `more` says whether older runs follow (a page lists a skipped run no other run invoked only by `status`). read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the URL paths that start runs. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel. A thread with Workflows on starts a run only from this turn's workflow_launch_request, using that workflow, an input matching its schema, and its idempotencyKey; the server binds the calling thread as the subject unless `subject` is set (`none`, an http(s) URL, or a thread id). If this tool is not listed, load it with tool_search or ToolSearch.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...WORKFLOW_READ_ACTIONS,
@@ -76,8 +76,7 @@ const WorkflowTool = Tool.make("t3_workflow", {
 })
   .annotate(Tool.Title, "Workflow runs")
   .annotate(Tool.Destructive, true)
-  // Outside clients and the CLI drive workflows. An agent in a thread reaches them through the
-  // CLI, so the tool costs no thread any context.
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+  // Deferred for every provider. A thread sees it only while Workflows is on, and not a child task.
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.workflowToolsForThreads);
 
 export const WorkflowToolkit = Toolkit.make(WorkflowTool);

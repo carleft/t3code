@@ -85,6 +85,7 @@ import {
   type ProviderThreadId,
   type ProviderDriverKind,
   RunId,
+  type OrchestrationV2WorkflowLaunch,
   RUN_STOPPED_BY_USER_REASON,
   RuntimeMode,
   RuntimeRequestId,
@@ -109,6 +110,7 @@ import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import { workflowLaunchIdempotencyKey } from "../workflows/workflowLaunchContext.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -952,6 +954,36 @@ function threadCreateInitialMessage(
         : { type: "defer_start", workspaceStrategy },
     createdBy: command.createdBy,
     creationSource: command.creationSource,
+  };
+}
+
+/** A continuation keeps the launch it already had, including its idempotency key. */
+function workflowLaunchFields(
+  launch: OrchestrationV2WorkflowLaunch | undefined,
+): { readonly workflowLaunch: OrchestrationV2WorkflowLaunch } | Record<string, never> {
+  return launch === undefined ? {} : { workflowLaunch: launch };
+}
+
+function workflowLaunchForNewRun(
+  command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  runId: RunId,
+): OrchestrationV2WorkflowLaunch | undefined {
+  const continuedRunId =
+    command.restartContinuationOfRunId ??
+    command.usageLimitContinuationOfRunId ??
+    command.manualContinuationOfRunId;
+  const inherited =
+    continuedRunId === undefined
+      ? undefined
+      : runs.find((run) => run.id === continuedRunId)?.workflowLaunch;
+  if (inherited !== undefined) return inherited;
+  const requested = command.workflowLaunch;
+  if (requested === undefined) return undefined;
+  return {
+    workflow: requested.workflow,
+    ...(requested.payloadSchema === undefined ? {} : { payloadSchema: requested.payloadSchema }),
+    idempotencyKey: workflowLaunchIdempotencyKey(command.threadId, runId),
   };
 }
 
@@ -8499,8 +8531,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const output = outputSchema === undefined ? {} : { outputSchema };
+    // A workflow launch, like a result or a fresh session, belongs to its own turn.
     if (
-      (freshContext || command.outputSchema !== undefined) &&
+      (freshContext ||
+        command.outputSchema !== undefined ||
+        command.workflowLaunch !== undefined) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       dispatchMode = { type: "queue_after_active" };
@@ -9112,6 +9147,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
+        ...workflowLaunchFields(workflowLaunchForNewRun(command, projection.runs, runId)),
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -9543,6 +9579,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
+        ...workflowLaunchFields(workflowLaunchForNewRun(command, projection.runs, runId)),
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -10394,6 +10431,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,
+      ...workflowLaunchFields(workflowLaunchForNewRun(command, projection.runs, runId)),
     };
     const attempt: OrchestrationV2RunAttempt = {
       id: attemptId,
@@ -13481,6 +13519,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: "A message that asks for a result can't steer the current turn.",
+      });
+    }
+    if (queuedRun.workflowLaunch !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A message that starts a workflow can't steer the current turn.",
       });
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.

@@ -178,6 +178,9 @@ it.effect("a run's steps, their threads and its open question are told, within t
       assert.include(text, "https://example.com/issues/1");
       assert.include(text, "note (string, required)");
       assert.include(text, "t3_thread_read");
+      assert.include(text, "t3_workflow");
+      assert.include(text, "workflow_launch_request");
+      assert.notInclude(text, "Workflow tools are not offered");
       assert.isTrue(text.length <= 4_000, `snapshot is ${text.length} characters`);
     }),
   ),

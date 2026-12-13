@@ -84,6 +84,7 @@ import {
   quoteSlashCommands,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
+import { renderWorkflowLaunchContext } from "../workflows/workflowLaunchContext.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -2744,21 +2745,33 @@ export const layer: Layer.Layer<
       // failed read leaves the turn without it: the person's message is what the turn is for.
       // A compaction or a provider command would take the snapshot as part of its own work, and a
       // native resume has no message to answer it with.
-      const workflowContextForTurn =
+      const skipsWorkflowContext =
         slashCommand ||
         isCompactionCommandMessage(providerMessage) ||
-        (manualResume && unsentResumeMessage === undefined)
+        (manualResume && unsentResumeMessage === undefined);
+      const workflowContextForTurn = skipsWorkflowContext
+        ? ""
+        : yield* Option.isNone(threadWorkflowContext)
+            ? Effect.succeed("")
+            : threadWorkflowContext.value.buildForThread(projection.thread.id).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Could not read this thread's workflow context", {
+                    threadId: projection.thread.id,
+                    cause,
+                  }).pipe(Effect.as("")),
+                ),
+              );
+      const workflowLaunch = run.workflowLaunch;
+      const workflowLaunchContextForTurn =
+        skipsWorkflowContext || workflowLaunch === undefined
           ? ""
-          : yield* Option.isNone(threadWorkflowContext)
-              ? Effect.succeed("")
-              : threadWorkflowContext.value.buildForThread(projection.thread.id).pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("Could not read this thread's workflow context", {
-                      threadId: projection.thread.id,
-                      cause,
-                    }).pipe(Effect.as("")),
-                  ),
-                );
+          : renderWorkflowLaunchContext({
+              workflow: workflowLaunch.workflow,
+              payloadSchema: workflowLaunch.payloadSchema,
+              idempotencyKey: workflowLaunch.idempotencyKey ?? "",
+              threadId: projection.thread.id,
+              cwd: resolvedRuntimePolicy.cwd ?? projection.thread.worktreePath ?? "",
+            });
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
@@ -2766,7 +2779,8 @@ export const layer: Layer.Layer<
         sideChatHandoff !== undefined ||
         restartNote !== "" ||
         noteContinuation ||
-        workflowContextForTurn !== "";
+        workflowContextForTurn !== "" ||
+        workflowLaunchContextForTurn !== "";
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
         manualResume &&
@@ -3057,7 +3071,11 @@ export const layer: Layer.Layer<
             compact || slashCommand || turnInput.resume || workflowContextForTurn === ""
               ? ""
               : quoteSlashCommands(workflowContextForTurn);
-          const inlineContext = [context, workflowContext]
+          const workflowLaunchContext =
+            compact || slashCommand || turnInput.resume || workflowLaunchContextForTurn === ""
+              ? ""
+              : quoteSlashCommands(workflowLaunchContextForTurn);
+          const inlineContext = [context, workflowContext, workflowLaunchContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

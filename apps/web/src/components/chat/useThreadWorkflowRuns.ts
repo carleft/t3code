@@ -103,15 +103,33 @@ export function useThreadWorkflowRuns(input: {
       return;
     }
     // A first frame for this thread only records what is there.
-    // An empty merge while the lists are still loading is not a look: recording it would
-    // hide a run that is already waiting by the time the first frame arrives.
+    // Either list still loading is not a look: the live list is cached per environment, so
+    // recording it before this thread's about snapshot arrives would treat older runs as new.
     const awaitingFirstFrame =
-      liveData === null && aboutData === null && (live.isPending || about.isPending);
+      (liveData === null && live.isPending) || (aboutData === null && about.isPending);
     if (awaitingFirstFrame) return;
     const previous = seenRef.current?.threadId === threadId ? seenRef.current.seen : null;
+    const appeared =
+      previous === null
+        ? []
+        : merged.runs.flatMap((run) => (previous.has(run.runId) ? [] : [run.runId]));
+    if (appeared.length > 0) {
+      setStarted((current) => {
+        const next = new Set(current);
+        let changed = false;
+        for (const runId of appeared) {
+          if (!next.has(runId)) {
+            next.add(runId);
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    }
+    const startedForFrame = appeared.length === 0 ? started : new Set([...started, ...appeared]);
     for (const transition of threadWorkflowTransitions(previous, {
       ...merged,
-      startedRunIds: started,
+      startedRunIds: startedForFrame,
     })) {
       const key = `${transition.runId}:${transition.kind}:${transition.questionName ?? transition.status ?? ""}`;
       if (announcedRef.current.has(key)) continue;

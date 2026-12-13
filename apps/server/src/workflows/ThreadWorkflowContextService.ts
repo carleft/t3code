@@ -64,8 +64,8 @@ const GUIDANCE = [
   "How to use it:",
   '- Answer a question about this workflow from this snapshot. For the detail behind a step, read its agent thread with t3_thread_read({threadId:"<step threadId>",view:"activity"}).',
   "- The person answers an open question in the approval card in this conversation. Draft the choice and the reason for them, and leave the answer to them.",
-  '- Only when they ask you to act on the run themselves, and this thread may run terminal commands, use the CLI: t3 workflow signal --run <runId> --wait <name> \'{"choice":"..."}\', or t3 workflow resume --run <runId>.',
-  "- Workflow tools are not offered to a thread. Do not look for another way to reach them.",
+  "- When Workflows is on, t3_workflow can list and read these runs. If it is not listed yet, load it with tool_search or ToolSearch. Start a new run only when this turn includes a workflow_launch_request. If that workflow already has a run in progress and the person is asking about progress or an approval card, answer from this snapshot and do not start another.",
+  '- Call signal, resume, or cancel only when the person clearly asks and this thread is allowed to. Otherwise use the CLI: t3 workflow signal --run <runId> --wait <name> \'{"choice":"..."}\', or t3 workflow resume --run <runId>, or t3 workflow cancel --run <runId>.',
 ].join("\n");
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>

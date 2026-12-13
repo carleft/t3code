@@ -1837,17 +1837,16 @@ describe("composerDraftStore workflow launch", () => {
     resetComposerDraftStore();
   });
 
-  it("keeps a workflow and its typed fields on the draft, and drops the draft when both are gone", () => {
+  it("keeps the chosen workflow on the draft, and drops the draft when it is cleared", () => {
     const store = useComposerDraftStore.getState();
-    store.setWorkflowLaunch(threadRef, { workflow: "review", fields: { mode: "fast" } });
+    store.setWorkflowLaunch(threadRef, { workflow: "review" });
 
+    expect(store.getComposerDraft(threadRef)?.workflowLaunch).toEqual({ workflow: "review" });
+
+    store.setWorkflowLaunch(threadRef, { workflow: "plan-code-review" });
     expect(store.getComposerDraft(threadRef)?.workflowLaunch).toEqual({
-      workflow: "review",
-      fields: { mode: "fast" },
+      workflow: "plan-code-review",
     });
-
-    store.setWorkflowLaunch(threadRef, { workflow: "review", fields: { mode: "slow" } });
-    expect(store.getComposerDraft(threadRef)?.workflowLaunch?.fields).toEqual({ mode: "slow" });
 
     store.setWorkflowLaunch(threadRef, null);
     expect(store.getComposerDraft(threadRef)).toBeNull();
@@ -1856,7 +1855,7 @@ describe("composerDraftStore workflow launch", () => {
   it("survives a round trip through storage without touching the interaction mode", () => {
     const store = useComposerDraftStore.getState();
     store.setInteractionMode(threadRef, "plan");
-    store.setWorkflowLaunch(threadRef, { workflow: "review", fields: { mode: "fast" } });
+    store.setWorkflowLaunch(threadRef, { workflow: "review" });
 
     const persistApi = useComposerDraftStore.persist as unknown as {
       getOptions: () => {
@@ -1870,18 +1869,17 @@ describe("composerDraftStore workflow launch", () => {
     const key = threadKeyFor(threadId, TEST_ENVIRONMENT_ID);
     expect(persisted.draftsByThreadKey[key]?.workflowLaunch).toEqual({
       workflow: "review",
-      fields: { mode: "fast" },
     });
 
     resetComposerDraftStore();
     const hydrated = persistApi.getOptions().merge(persisted, useComposerDraftStore.getState());
     expect(hydrated.draftsByThreadKey[key]).toMatchObject({
       interactionMode: "plan",
-      workflowLaunch: { workflow: "review", fields: { mode: "fast" } },
+      workflowLaunch: { workflow: "review" },
     });
   });
 
-  it("reads a stored launch whose fields are not strings as no launch at all", () => {
+  it("drops fields and JSON left by an older draft and keeps the workflow name", () => {
     const persistApi = useComposerDraftStore.persist as unknown as {
       getOptions: () => {
         merge: (
@@ -1897,7 +1895,7 @@ describe("composerDraftStore workflow launch", () => {
           [key]: {
             prompt: "kept",
             attachments: [],
-            workflowLaunch: { workflow: "review", fields: { mode: 3 } },
+            workflowLaunch: { workflow: "review", fields: { mode: "fast" }, json: '{"task":1}' },
           },
         },
         draftThreadsByThreadKey: {},

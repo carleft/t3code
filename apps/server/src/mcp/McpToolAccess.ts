@@ -219,6 +219,31 @@ export const writesOwnerWork = <P, A, E, R>(
   );
 };
 
+/**
+ * `writesOwnerWork`, plus one grant when broadest access fails. `assertNotLinked` still runs
+ * first, and the remote check stays strict, so a peer link cannot use the grant.
+ */
+export const writesOwnerWorkOrGranted = <P, A, E, R, RG>(
+  what: string,
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  grant: (params: P, caller: Caller) => Effect.Effect<boolean, never, RG>,
+) => {
+  const check = orchestratingCaller.pipe(
+    Effect.tap((caller) => assertNotLinked(caller, what)),
+    Effect.tap((caller) => assertBroadestAccess(caller, what)),
+  );
+  const allow = Effect.fn("McpToolAccess.writesOwnerWorkOrGranted")(function* (params: P) {
+    const caller = yield* orchestratingCaller;
+    yield* assertNotLinked(caller, what);
+    const refused = yield* Effect.result(assertBroadestAccess(caller, what));
+    if (refused._tag === "Failure" && !(yield* grant(params, caller))) {
+      return yield* refused.failure;
+    }
+    return yield* handle(params);
+  });
+  return declare(allow, () => check);
+};
+
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(

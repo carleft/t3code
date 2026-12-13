@@ -914,6 +914,19 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+/**
+ * A turn asked to start one durable workflow.
+ * A client sends only `workflow`. The server writes `payloadSchema` from the
+ * registered workflow and `idempotencyKey` from the run, and ignores any
+ * client values for those two fields.
+ */
+export const OrchestrationV2WorkflowLaunch = Schema.Struct({
+  workflow: TrimmedNonEmptyString,
+  payloadSchema: Schema.optional(Schema.Json),
+  idempotencyKey: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestrationV2WorkflowLaunch = typeof OrchestrationV2WorkflowLaunch.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -955,6 +968,8 @@ export const OrchestrationV2Run = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   /** The JSON Schema of the result this run was asked to return as data. */
   outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+  /** Present when this turn should start a durable workflow. See `OrchestrationV2WorkflowLaunch`. */
+  workflowLaunch: Schema.optional(OrchestrationV2WorkflowLaunch),
   /**
    * Its own field, written by its own event: lifecycle writers hold a copy of the run from when
    * the turn started, and their updates must not put an unanswered run back.
@@ -3742,6 +3757,7 @@ export const OrchestrationV2Command = Schema.Union([
         scheduledTaskId: Schema.optional(ScheduledTaskId),
         senderThreadId: Schema.optional(ThreadId),
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+        workflowLaunch: Schema.optional(OrchestrationV2WorkflowLaunch),
         workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
       }),
     ),
@@ -4021,6 +4037,11 @@ export const OrchestrationV2Command = Schema.Union([
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    /**
+     * Start a durable workflow from this turn. The client sends only `workflow`;
+     * the server replaces `payloadSchema` and writes `idempotencyKey`. Never steers.
+     */
+    workflowLaunch: Schema.optional(OrchestrationV2WorkflowLaunch),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -4670,6 +4691,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
+      workflowLaunch: Schema.optional(OrchestrationV2WorkflowLaunch),
     }),
   ),
 });
