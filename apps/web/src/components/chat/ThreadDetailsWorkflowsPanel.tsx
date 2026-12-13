@@ -15,14 +15,15 @@ import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
-import { partitionThreadWorkflowRuns, useWorkflowAckStore } from "~/workflowAckStore";
 
+import { workflowStepTitle } from "../workflows/workflowUpcomingSteps";
 import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { partitionThreadWorkflowRuns } from "./threadWorkflowBanners";
 import { useThreadWorkflowStartedRunIds } from "./useThreadWorkflowRuns";
 import {
   useWorkflowSecondNow,
@@ -50,7 +51,6 @@ export function ThreadDetailsWorkflowsPanel({
       : null,
   );
   const [historyOpen, setHistoryOpen] = useState(false);
-  const acknowledgedByRunKey = useWorkflowAckStore((state) => state.acknowledgedByRunKey);
   const merged = enabled
     ? mergeThreadWorkflowRuns(live.data ?? undefined, about.data ?? undefined, threadId)
     : { runs: [], questions: [] };
@@ -62,10 +62,8 @@ export function ThreadDetailsWorkflowsPanel({
 
   const ref = scopeThreadRef(environmentId, threadId);
   const { attention, history } = partitionThreadWorkflowRuns({
-    environmentId,
     runs: visibleRuns,
     questions: merged.questions,
-    acknowledgedByRunKey,
   });
   const runningCount = attention.filter(
     (run) => run.endedAt === null && run.status !== "paused",
@@ -108,7 +106,7 @@ export function ThreadDetailsWorkflowsPanel({
       openQuestion !== null
         ? readWorkflowQuestion(openQuestion).title
         : stepName !== null && run.endedAt === null
-          ? `${run.workflow} · ${stepName}`
+          ? `${run.workflow} · ${workflowStepTitle(stepName, m)}`
           : run.workflow;
     return (
       <li

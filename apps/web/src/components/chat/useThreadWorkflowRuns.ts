@@ -21,15 +21,12 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
-import { useWorkflowAckStore } from "~/workflowAckStore";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   endedStatusWord,
-  threadWorkflowNotices,
   threadWorkflowSeen,
   threadWorkflowTransitions,
-  type ThreadWorkflowNotice,
   type ThreadWorkflowSeen,
 } from "./threadWorkflowBanners";
 
@@ -53,8 +50,6 @@ export function useThreadWorkflowRuns(input: {
   /** Opens the run beside the thread's other tabs. */
   readonly onOpenRun: (runId: string, title: string) => void;
 }): {
-  readonly notices: ReadonlyArray<ThreadWorkflowNotice>;
-  readonly dismiss: (runId: string) => void;
   /** Marks a run started from this composer, so it stays in view even when skipped. */
   readonly markStarted: (runId: string) => void;
   readonly runs: ReturnType<typeof mergeThreadWorkflowRuns>["runs"];
@@ -85,7 +80,6 @@ export function useThreadWorkflowRuns(input: {
   const [detailsByRunId, setDetailsByRunId] = useState<ReadonlyMap<string, WorkflowRunDetail>>(
     () => new Map(),
   );
-  const acknowledgedByRunKey = useWorkflowAckStore((state) => state.acknowledgedByRunKey);
   const onDetail = useStableCallback((runId: string, detail: WorkflowRunDetail | null) => {
     setDetailsByRunId((current) => {
       if (detail === null) {
@@ -101,11 +95,6 @@ export function useThreadWorkflowRuns(input: {
     });
   });
   const [started, setStarted] = useState<ReadonlySet<string>>(() => new Set());
-  const dismiss = useStableCallback((runId: string) => {
-    const run = merged.runs.find((candidate) => candidate.runId === runId);
-    if (run === undefined) return;
-    useWorkflowAckStore.getState().acknowledge(environmentId, run.runId, run.updatedAt);
-  });
   const markStarted = useStableCallback((runId: string) =>
     setStarted((current) => new Set(current).add(runId)),
   );
@@ -202,14 +191,6 @@ export function useThreadWorkflowRuns(input: {
     startedRunIds: started,
   });
   return {
-    notices: threadWorkflowNotices({
-      runs: merged.runs,
-      questions: merged.questions,
-      startedRunIds: started,
-      environmentId,
-      acknowledgedByRunKey,
-    }),
-    dismiss,
     markStarted,
     runs: merged.runs,
     questions: merged.questions,

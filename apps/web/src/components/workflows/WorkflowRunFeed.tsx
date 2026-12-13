@@ -46,7 +46,7 @@ import ChatMarkdown from "../ChatMarkdown";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
 import { WorkflowAskForm } from "./WorkflowAskForm";
-import { inferUpcomingWorkflowSteps } from "./workflowUpcomingSteps";
+import { inferUpcomingWorkflowSteps, workflowStepTitle } from "./workflowUpcomingSteps";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   buildWorkflowFeed,
@@ -218,8 +218,6 @@ export function WorkflowRunFeed({
   onOpenThread,
   onOpenReference,
   onDecide,
-  onAcknowledge,
-  onHandToAgent,
   embedded = false,
   context,
   referencesAfter,
@@ -234,10 +232,6 @@ export function WorkflowRunFeed({
   readonly onOpenReference: (reference: WorkflowRunReference, opener: HTMLButtonElement) => void;
   /** Where its questions are decided instead of here: each shows as a way there. */
   readonly onDecide?: (question: WorkflowQuestion) => void;
-  /** Confirms this ending and lets the lists fold it away. */
-  readonly onAcknowledge?: () => void;
-  /** Puts this run's context into the thread composer so its agent can take over. */
-  readonly onHandToAgent?: () => void;
   /**
    * Shown inside a view that has its own way back, so the feed shows none; with `onDecide`, that
    * view also holds the decision, so the feed leaves its questions out.
@@ -438,7 +432,8 @@ export function WorkflowRunFeed({
         : run.status === "skipped"
           ? gt({ context: "how a workflow run ended" })`Skipped`
           : gt({ context: "how a workflow run ended" })`Cancelled`;
-  // While a question waits, the panel shows what led up to it.
+  // A question is its step: while it waits, the panel leads with the decision, and once the
+  // step has an answer the same step shows that answer until the next one starts.
   const asking =
     focus !== null &&
     (focus.startsWith("question:") ||
@@ -448,30 +443,7 @@ export function WorkflowRunFeed({
           // Answered, its question is gone a moment before the step itself says it is done.
           (questionOf(beat) !== null || (beat.kind === "ask" && beat.status === "running")),
       ));
-  // The latest agent's reply is what a person weighs before answering; failing that, the last
-  // step that left something behind. A sleep or a wait has nothing to say.
-  const before = asking
-    ? (latest(beats.filter((beat) => beat.kind === "agent" && beat.status !== "running")) ??
-      beats.findLast(
-        (beat) =>
-          beat.status !== "running" &&
-          beat.kind !== "ask" &&
-          beat.kind !== "sleep" &&
-          beat.kind !== "wait" &&
-          beat.kind !== "queue",
-      ) ??
-      null)
-    : null;
-  // Steps too quick to stand alone are still what led up to it when nothing else did.
-  const quickBefore =
-    asking && before === null ? (feed ?? []).findLast((row) => row.kind === "quick") : undefined;
-  const shown = asking
-    ? before !== null
-      ? `step:${before.name}`
-      : quickBefore?.kind === "quick"
-        ? `quick:${quickBefore.steps[0]?.name}`
-        : null
-    : focus;
+  const shown = focus;
   const shownBeat = beats.find((beat) => `step:${beat.name}` === shown);
   const shownQuick = (feed ?? []).find(
     (row) => row.kind === "quick" && `quick:${row.steps[0]?.name}` === shown,
@@ -482,10 +454,8 @@ export function WorkflowRunFeed({
     feed === null ||
     (feed.length === 0 && run.status === "paused" && loose.length === 0);
   const activeQuestions = embedded && onDecide !== undefined ? [] : node.questions;
-  const showAsked = asking && activeQuestions.length > 0;
-  const showAskedContext =
-    showAsked &&
-    (shownBeat !== undefined || (shownQuick !== undefined && shownQuick.kind === "quick"));
+  // A person opening another step may read it; the decision cards stay until they answer.
+  const showAsked = asking && picked === null && activeQuestions.length > 0;
 
   return (
     <article aria-label={run.title} className="flex w-full min-w-0 flex-col px-5 pt-5 pb-10">
@@ -600,10 +570,6 @@ export function WorkflowRunFeed({
               />
             </div>
           )}
-          <WorkflowRunActions
-            {...(onAcknowledge === undefined ? {} : { onAcknowledge })}
-            {...(onHandToAgent === undefined ? {} : { onHandToAgent })}
-          />
         </>
       ) : (
         <div className="mt-4 flex flex-col gap-4 @2xl/feed:flex-row @2xl/feed:items-start">
@@ -627,7 +593,7 @@ export function WorkflowRunFeed({
             aria-label={gt`What happened`}
             className="min-w-0 flex-1 border-t border-border pt-4 @2xl/feed:sticky @2xl/feed:top-4 @2xl/feed:self-stretch @2xl/feed:border-t-0 @2xl/feed:border-s @2xl/feed:ps-6 @2xl/feed:pt-1"
           >
-            {showAsked ? (
+            {asking && activeQuestions.length > 0 ? (
               <WorkflowDecisionCards
                 environmentId={environmentId}
                 questions={activeQuestions}
@@ -635,54 +601,52 @@ export function WorkflowRunFeed({
                 {...(onDecide === undefined ? {} : { onDecide })}
               />
             ) : null}
-            <div className={showAskedContext ? "mt-4" : undefined}>
-              {shownBeat !== undefined ? (
-                // Keyed by the step: a reason typed for one question must not follow to the next.
-                <div key={shownBeat.name} data-step={shownBeat.name}>
-                  {beatCard(shownBeat)}
-                  {(() => {
-                    // With one reference, the header already says it.
-                    const touched =
-                      references.length > 1
-                        ? workflowStepReferences(references, shownBeat.name)
-                        : [];
-                    return touched.length === 0 ? null : (
-                      <div className="mt-4 flex flex-wrap gap-1.5">
-                        {touched.map((reference) => chip(reference, true))}
-                      </div>
-                    );
-                  })()}
-                </div>
-              ) : shownQuick !== undefined && shownQuick.kind === "quick" ? (
-                <WorkflowQuickStepsCard row={shownQuick} />
-              ) : asking ? null : focus === "pause" ? (
-                pause(null, run.pauses, run.detail)
-              ) : focus === "end" ? (
-                <FeedCard tone={run.status === "completed" ? "done" : "plain"}>
-                  <CardHead
-                    mark={
-                      run.status === "completed" ? (
-                        <CheckIcon className="size-3.5 text-success-foreground" />
-                      ) : null
-                    }
-                    name={endWord}
-                    sub={<RelativeLabel value={run.endedAt ?? run.updatedAt} />}
-                  />
-                  {run.status !== "completed" && run.detail ? (
-                    <p className="mt-3 text-sm break-words whitespace-pre-wrap">{run.detail}</p>
-                  ) : null}
-                  <ResultLines lines={resultLines} />
-                </FeedCard>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  <T>Nothing yet.</T>
-                </p>
-              )}
-            </div>
-            <WorkflowRunActions
-              {...(onAcknowledge === undefined ? {} : { onAcknowledge })}
-              {...(onHandToAgent === undefined ? {} : { onHandToAgent })}
-            />
+            {showAsked ? null : (
+              <div>
+                {shownBeat !== undefined ? (
+                  // Keyed by the step: a reason typed for one question must not follow to the next.
+                  <div key={shownBeat.name} data-step={shownBeat.name}>
+                    {beatCard(shownBeat)}
+                    {(() => {
+                      // With one reference, the header already says it.
+                      const touched =
+                        references.length > 1
+                          ? workflowStepReferences(references, shownBeat.name)
+                          : [];
+                      return touched.length === 0 ? null : (
+                        <div className="mt-4 flex flex-wrap gap-1.5">
+                          {touched.map((reference) => chip(reference, true))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                ) : shownQuick !== undefined && shownQuick.kind === "quick" ? (
+                  <WorkflowQuickStepsCard row={shownQuick} />
+                ) : asking ? null : focus === "pause" ? (
+                  pause(null, run.pauses, run.detail)
+                ) : focus === "end" ? (
+                  <FeedCard tone={run.status === "completed" ? "done" : "plain"}>
+                    <CardHead
+                      mark={
+                        run.status === "completed" ? (
+                          <CheckIcon className="size-3.5 text-success-foreground" />
+                        ) : null
+                      }
+                      name={endWord}
+                      sub={<RelativeLabel value={run.endedAt ?? run.updatedAt} />}
+                    />
+                    {run.status !== "completed" && run.detail ? (
+                      <p className="mt-3 text-sm break-words whitespace-pre-wrap">{run.detail}</p>
+                    ) : null}
+                    <ResultLines lines={resultLines} />
+                  </FeedCard>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Nothing yet.</T>
+                  </p>
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -1041,7 +1005,7 @@ function WorkflowTimeline({
       const key = `quick:${row.steps[0]?.name}`;
       // Keyed by its first step, as that step's own row was, so regrouping does not remount it.
       const itemKey = row.steps[0]?.name ?? key;
-      const names = row.steps.map((step) => step.name);
+      const names = row.steps.map((step) => workflowStepTitle(step.name, m));
       items.push({
         key: itemKey,
         body: (
@@ -1162,7 +1126,7 @@ function WorkflowTimeline({
           tone="input"
           enters={Date.parse(asked.askedAt) > openedAtMs}
           draw={false}
-          name={asked.name}
+          name={workflowStepTitle(asked.name, m)}
           verb={gt({ context: "a workflow step waits on a person's answer" })`Asks you`}
           verbTone="input"
           selected={focus === `question:${asked.name}`}
@@ -1232,7 +1196,7 @@ function WorkflowTimeline({
           name={
             step.generic === true
               ? gt({ context: "placeholder for upcoming workflow steps" })`Next steps`
-              : step.name
+              : workflowStepTitle(step.name, m)
           }
         />
       ))}
@@ -1414,7 +1378,7 @@ function WorkflowBeatRow({
           <WorkflowChip name={beat.childRun?.workflow ?? beat.name} />
         ) : undefined
       }
-      name={beat.childRun?.title ?? beat.name}
+      name={beat.childRun?.title ?? workflowStepTitle(beat.name, m)}
       note={beat.kind === "agent" && (under || said === null) ? model : null}
       verb={verb}
       verbTone={
@@ -1553,12 +1517,13 @@ function Note({
 
 function WorkflowQuickStepsCard({ row }: { readonly row: WorkflowQuickSteps }) {
   const gt = useGT();
+  const m = useMessages();
   return (
     <FeedCard label={gt`Quick steps`}>
       <ul className="space-y-1.5 text-sm">
         {row.steps.map((step) => (
           <li key={step.name} className="break-words">
-            <span className="font-semibold">{step.name}</span>
+            <span className="font-semibold">{workflowStepTitle(step.name, m)}</span>
             <ResultLines lines={workflowResultLines(step.result)} />
           </li>
         ))}
@@ -1590,6 +1555,7 @@ function WorkflowBeatCard({
   const under = beat.status === "running";
   const length = formatDuration(elapsedOf(beat), m);
   const tries = beat.attempts > 1 ? ` · ${nthTry(beat.attempts, m)}` : "";
+  const title = workflowStepTitle(beat.name, m);
   switch (beat.kind) {
     case "agent":
       return (
@@ -1606,7 +1572,7 @@ function WorkflowBeatCard({
       if (withdrawal !== null)
         return (
           <Note
-            label={beat.name}
+            label={title}
             detail={
               <p className="mt-3 text-sm">
                 {withdrawal.reason === null
@@ -1616,13 +1582,12 @@ function WorkflowBeatCard({
             }
           >{`${gt`withdrawn`} · ${length}`}</Note>
         );
-      if (answer === null)
-        return <Note label={beat.name}>{`${gt`nobody answered`} · ${length}`}</Note>;
+      if (answer === null) return <Note label={title}>{`${gt`nobody answered`} · ${length}`}</Note>;
       // This client's own answer reads "You"; anyone else's, another device of yours too, its name.
       const who = isOwnWorkflowAnswer(answer, sessionId) ? null : answer.answeredBy;
       return (
-        <FeedCard label={beat.name}>
-          <CardHead mark={null} name={beat.name} sub={length} />
+        <FeedCard label={title}>
+          <CardHead mark={null} name={title} sub={length} />
           <p className="mt-3 text-sm">
             {who !== null && answer.reason === null ? (
               <T>
@@ -1672,13 +1637,13 @@ function WorkflowBeatCard({
       );
     }
     case "sleep": {
-      if (!under) return <Note label={beat.name}>{`${gt`slept`} · ${length}`}</Note>;
+      if (!under) return <Note label={title}>{`${gt`slept`} · ${length}`}</Note>;
       const wakes = beat.detail === null ? Number.NaN : Date.parse(beat.detail);
       return (
-        <FeedCard tone="quiet" label={beat.name}>
+        <FeedCard tone="quiet" label={title}>
           <CardHead
             mark={<MoonIcon className="size-3.5 text-muted-foreground" />}
-            name={beat.name}
+            name={title}
             sub={
               Number.isFinite(wakes) && wakes > nowMs
                 ? gt`wakes in ${{ duration: formatDuration(wholeSeconds(wakes - nowMs), m) }}`
@@ -1689,29 +1654,29 @@ function WorkflowBeatCard({
       );
     }
     case "wait":
-      if (!under) return <Note label={beat.name}>{`${gt`waited`} · ${length}`}</Note>;
+      if (!under) return <Note label={title}>{`${gt`waited`} · ${length}`}</Note>;
       return (
-        <FeedCard tone="quiet" label={beat.name}>
+        <FeedCard tone="quiet" label={title}>
           <CardHead
             mark={<HourglassIcon className="size-3.5 text-muted-foreground" />}
-            name={beat.name}
+            name={title}
             sub={gt`${{ duration: length }} so far`}
           />
         </FeedCard>
       );
     case "queue":
-      if (!under) return <Note label={beat.name}>{`${gt`queued`} · ${length}`}</Note>;
+      if (!under) return <Note label={title}>{`${gt`queued`} · ${length}`}</Note>;
       return (
-        <FeedCard tone="quiet" label={beat.name}>
+        <FeedCard tone="quiet" label={title}>
           <CardHead
             mark={<HourglassIcon className="size-3.5 text-muted-foreground" />}
-            name={beat.name}
+            name={title}
             sub={`${queuedText(beat, m)} · ${length}`}
           />
         </FeedCard>
       );
     case "run": {
-      const title = beat.childRun?.title ?? beat.name;
+      const title = beat.childRun?.title ?? workflowStepTitle(beat.name, m);
       return (
         <FeedCard label={title}>
           <CardHead
@@ -1741,10 +1706,10 @@ function WorkflowBeatCard({
     case "step": {
       if (under) {
         return (
-          <FeedCard tone="quiet" label={beat.name}>
+          <FeedCard tone="quiet" label={title}>
             <CardHead
               mark={<span aria-hidden className="size-1.5 rounded-full bg-info" />}
-              name={beat.name}
+              name={title}
               sub={`${gt`running for ${{ duration: length }}`}${tries}`}
             />
           </FeedCard>
@@ -1752,7 +1717,7 @@ function WorkflowBeatCard({
       }
       const lines = workflowResultLines(beat.result);
       return (
-        <Note label={beat.name} detail={<ResultLines lines={lines} />}>
+        <Note label={title} detail={<ResultLines lines={lines} />}>
           {beat.status === "failed" ? `${gt`failed`} · ${length}` : length}
           {tries}
         </Note>
@@ -1791,6 +1756,7 @@ function WorkflowAgentCard({
     ?.find((candidate) => candidate.instanceId === shell?.modelSelection.instanceId);
   const under = beat.status === "running";
   const length = formatDuration(elapsedOf(beat), m);
+  const title = workflowStepTitle(beat.name, m);
   const summary = workflowAgentSummary(beat);
   const start = summary.said === null ? null : workflowSaidStart(summary.said, SAID_SHOWN);
   const liveWord = !under
@@ -1812,7 +1778,7 @@ function WorkflowAgentCard({
     .filter((part) => part !== null)
     .join(" · ");
   return (
-    <FeedCard label={beat.name}>
+    <FeedCard label={title}>
       <CardHead
         mark={
           provider === undefined ? (
@@ -1829,7 +1795,7 @@ function WorkflowAgentCard({
             />
           )
         }
-        name={beat.name}
+        name={title}
         sub={sub}
         action={
           beat.thread === null ? null : threadOpen.open === "unavailable" ? (
@@ -1907,6 +1873,7 @@ function WorkflowPauseCard({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const stepLabel = name === null ? null : workflowStepTitle(name, m);
   const resumes = run.resumesAt === null ? Number.NaN : Date.parse(run.resumesAt);
   const next = run.retired
     ? gt`cannot go on until its workflow version is registered again`
@@ -1920,9 +1887,9 @@ function WorkflowPauseCard({
       <CardHead
         mark={<CircleAlertIcon className="size-3.5 text-destructive" />}
         name={
-          name === null
+          stepLabel === null
             ? gt({ context: "a workflow run is paused" })`Paused`
-            : gt`Paused at ${{ step: name }}`
+            : gt`Paused at ${{ step: stepLabel }}`
         }
         sub={
           <>
@@ -1972,32 +1939,6 @@ function WorkflowDecisionCards({
           )}
         </div>
       ))}
-    </div>
-  );
-}
-
-function WorkflowRunActions({
-  onAcknowledge,
-  onHandToAgent,
-}: {
-  readonly onAcknowledge?: () => void;
-  readonly onHandToAgent?: () => void;
-}) {
-  if (onAcknowledge === undefined && onHandToAgent === undefined) return null;
-  return (
-    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-      {onAcknowledge === undefined ? null : (
-        <Button size="sm" variant="secondary" onClick={onAcknowledge}>
-          <CheckIcon />
-          <T>Acknowledge & collapse</T>
-        </Button>
-      )}
-      {onHandToAgent === undefined ? null : (
-        <Button size="sm" variant="outline" onClick={onHandToAgent}>
-          <BotIcon />
-          <T>Ask agent to step in</T>
-        </Button>
-      )}
     </div>
   );
 }

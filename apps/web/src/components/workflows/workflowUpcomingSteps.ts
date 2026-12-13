@@ -1,5 +1,7 @@
 import type { WorkflowQuestion, WorkflowRun, WorkflowStep } from "@t3tools/contracts";
-import { workflowResultLines } from "@t3tools/client-runtime/workflows";
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
 
 export interface UpcomingWorkflowStep {
   readonly key: string;
@@ -7,27 +9,94 @@ export interface UpcomingWorkflowStep {
   readonly generic?: boolean;
 }
 
+type WorkflowStepStage =
+  | "approve"
+  | "approve-plan"
+  | "commander"
+  | "fix"
+  | "implement"
+  | "plan"
+  | "replan"
+  | "review";
+
 const GENERIC_UPCOMING: UpcomingWorkflowStep = { key: "future:next", name: "", generic: true };
 const MAX_UPCOMING = 4;
-const SUMMARY_LINES = 3;
-const SAID_LIMIT = 300;
 
-const isCommander = (name: string) => name === "commander" || name.startsWith("commander-");
-const isPlan = (name: string) =>
-  name.startsWith("plan") || name.startsWith("replan") || name.startsWith("approve-plan");
-const isImplement = (name: string) => name.startsWith("implement");
-const isReview = (name: string) => name.startsWith("review");
+function stageOf(name: string): WorkflowStepStage | null {
+  if (name === "approve") return "approve";
+  if (name === "commander" || name.startsWith("commander-")) return "commander";
+  // Before `plan`: `approve-plan` is its own stage.
+  if (name.startsWith("approve-plan")) return "approve-plan";
+  if (name.startsWith("replan")) return "replan";
+  if (name.startsWith("plan")) return "plan";
+  if (name.startsWith("implement")) return "implement";
+  if (name.startsWith("review")) return "review";
+  if (name.startsWith("fix")) return "fix";
+  return null;
+}
+
+const isCommander = (name: string) => stageOf(name) === "commander";
+const isPlan = (name: string) => {
+  const stage = stageOf(name);
+  return stage === "plan" || stage === "replan" || stage === "approve-plan";
+};
+const isImplement = (name: string) => stageOf(name) === "implement";
+const isReview = (name: string) => stageOf(name) === "review";
+
+/** The first number after a stage prefix: `implement-2-beta` and `review-review-composer-1`. */
+function stageIndex(name: string, stage: WorkflowStepStage): number | null {
+  const prefixSegments = stage === "approve-plan" ? 2 : 1;
+  for (const part of name.split(/[-_]/).slice(prefixSegments)) {
+    if (/^\d+$/.test(part)) return Number(part);
+  }
+  return null;
+}
+
+/** A bare plan stage is satisfied by any planning step, including a replan or plan approval. */
+const sameStage = (candidate: WorkflowStepStage, existing: WorkflowStepStage): boolean =>
+  candidate === existing ||
+  (candidate === "plan" && (existing === "replan" || existing === "approve-plan"));
+
+/**
+ * Whether a step the run has already reached satisfies a future step. Stage prefixes matter:
+ * `implement-1-deepseek` already covers `implement`, and `review-review-composer-1` covers
+ * `review`. A numbered future step only yields to one with the same number, so parallel coders
+ * stay separate.
+ */
+function isSatisfied(
+  candidate: string,
+  existing: ReadonlyArray<string>,
+  allowReview: boolean,
+): boolean {
+  const stage = stageOf(candidate);
+  if (stage === null) return existing.includes(candidate);
+  // A fix starts another review, so an earlier review does not hide it.
+  if (allowReview && stage === "review") return false;
+  if (candidate === stage) {
+    return existing.some((name) => {
+      const other = stageOf(name);
+      return other !== null && sameStage(stage, other);
+    });
+  }
+  const index = stageIndex(candidate, stage);
+  return existing.some((name) => {
+    if (name === candidate) return true;
+    const other = stageOf(name);
+    if (other === null || !sameStage(stage, other)) return false;
+    return index === null || stageIndex(name, other) === index;
+  });
+}
 
 function takeUpcoming(
   names: ReadonlyArray<string>,
-  existing: ReadonlySet<string>,
-  allowExisting?: ReadonlySet<string>,
+  existing: ReadonlyArray<string>,
+  allowReview: boolean,
 ): ReadonlyArray<UpcomingWorkflowStep> {
   const seen = new Set<string>();
   const upcoming: UpcomingWorkflowStep[] = [];
   for (const name of names) {
     if (name === "" || seen.has(name)) continue;
-    if (existing.has(name) && allowExisting?.has(name) !== true) continue;
+    if (isSatisfied(name, existing, allowReview)) continue;
     seen.add(name);
     upcoming.push({ key: `future:${name}`, name });
     if (upcoming.length === MAX_UPCOMING) break;
@@ -132,70 +201,57 @@ export function inferUpcomingWorkflowSteps(input: {
   readonly questions: ReadonlyArray<Pick<WorkflowQuestion, "name">>;
 }): ReadonlyArray<UpcomingWorkflowStep> {
   if (input.run.endedAt !== null) return [];
-  const existing = new Set([
+  const existing = [
     ...input.steps.map((step) => step.name),
     ...input.questions.map((question) => question.name),
-  ]);
+  ];
+  const latestName = input.steps[input.steps.length - 1]?.name ?? "";
+  // A fix starts another review, so the review that already ran does not hide it.
+  const allowReview = latestName.startsWith("fix");
   for (const step of input.steps.slice().reverse()) {
     if (step.status !== "completed" && step.status !== "running") continue;
-    const upcoming = takeUpcoming(namesFromResult(step.result), existing);
+    const upcoming = takeUpcoming(namesFromResult(step.result), existing, allowReview);
     if (upcoming.length > 0) return upcoming;
   }
-  const latestName = input.steps[input.steps.length - 1]?.name ?? "";
-  const phaseNames = namesFromPhase(input.steps);
-  // A fix after review starts another review, so the review that already ran does not hide it.
-  const fromPhase = latestName.startsWith("fix")
-    ? takeUpcoming(phaseNames, existing, new Set(["review"]))
-    : takeUpcoming(phaseNames, existing);
+  const fromPhase = takeUpcoming(namesFromPhase(input.steps), existing, allowReview);
   if (fromPhase.length > 0) return fromPhase;
   if (input.steps.length === 0) {
-    const seeded = takeUpcoming(namesFromWorkflow(input.run.workflow), existing);
+    const seeded = takeUpcoming(namesFromWorkflow(input.run.workflow), existing, allowReview);
     if (seeded.length > 0) return seeded;
   }
   return [GENERIC_UPCOMING];
 }
 
-function interventionSummary(
-  run: Pick<WorkflowRun, "status" | "detail" | "result">,
-  steps: ReadonlyArray<Pick<WorkflowStep, "kind" | "status" | "detail" | "said">>,
-): string {
-  if (run.status === "paused") {
-    const failed = steps
-      .slice()
-      .reverse()
-      .find((step) => step.status === "failed");
-    const paused = failed?.detail?.trim() || run.detail?.trim() || "";
-    if (paused !== "") return paused;
+function stageLabel(stage: WorkflowStepStage, resolve: MessageResolver): string {
+  switch (stage) {
+    case "approve":
+      return resolve(msg("Approval"));
+    case "approve-plan":
+      return resolve(msg("Plan approval"));
+    case "commander":
+      return resolve(msg("Triage"));
+    case "fix":
+      return resolve(msg("Fix"));
+    case "implement":
+      return resolve(msg("Implementation"));
+    case "plan":
+      return resolve(msg("Plan"));
+    case "replan":
+      return resolve(msg("Replan"));
+    case "review":
+      return resolve(msg("Code review"));
   }
-  const lines = workflowResultLines(run.result)
-    .slice(0, SUMMARY_LINES)
-    .map((line) => (line.label === null ? line.value : `${line.label}: ${line.value}`))
-    .filter((line) => line.trim() !== "");
-  if (lines.length > 0) return lines.join("\n");
-  const said = steps
-    .slice()
-    .reverse()
-    .find((step) => step.kind === "agent" && step.status === "completed" && step.said?.trim())
-    ?.said?.trim();
-  if (said !== undefined && said !== "") {
-    return said.length > SAID_LIMIT ? `${said.slice(0, SAID_LIMIT)}…` : said;
-  }
-  return run.detail?.trim() ?? "";
 }
 
-/** English on purpose: this text is handed to the session's agent, not shown as UI copy. */
-export function buildWorkflowInterventionPrompt(input: {
-  readonly run: Pick<WorkflowRun, "runId" | "workflow" | "title" | "status" | "detail" | "result">;
-  readonly steps: ReadonlyArray<Pick<WorkflowStep, "kind" | "status" | "detail" | "said">>;
-}): string {
-  const summary = interventionSummary(input.run, input.steps);
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- agent prompt stays English
-  return `A workflow run needs you to take over.
-
-Run: ${input.run.runId}
-Workflow: ${input.run.workflow}
-Title: ${input.run.title}
-Status: ${input.run.status}${summary === "" ? "" : `\n\nSummary:\n${summary}`}
-
-Continue from this state and resolve what is left.`;
+/**
+ * A step's name as a person reads it: short, localized, and without the model or agent suffix
+ * that made it unique. A number stays when parallel steps of one stage need telling apart.
+ */
+export function workflowStepTitle(name: string, resolve: MessageResolver = m): string {
+  const stage = stageOf(name);
+  if (stage === null) return name;
+  const label = stageLabel(stage, resolve);
+  if (stage === "commander") return label;
+  const index = stageIndex(name, stage);
+  return index !== null && index > 0 ? `${label} ${index}` : label;
 }

@@ -14,8 +14,8 @@ import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
-import { partitionThreadWorkflowRuns, useWorkflowAckStore } from "~/workflowAckStore";
 
+import { partitionThreadWorkflowRuns } from "../chat/threadWorkflowBanners";
 import { useThreadWorkflowStartedRunIds } from "../chat/useThreadWorkflowRuns";
 import {
   useWorkflowSecondNow,
@@ -25,6 +25,7 @@ import {
 import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { useWorkflowEnvironmentIds } from "./useWorkflowEnvironmentIds";
+import { workflowStepTitle } from "./workflowUpcomingSteps";
 
 export function ThreadWorkflowsPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
@@ -41,7 +42,6 @@ export function ThreadWorkflowsPanel({ threadRef }: { readonly threadRef: Scoped
       : null,
   );
   const [historyOpen, setHistoryOpen] = useState(false);
-  const acknowledgedByRunKey = useWorkflowAckStore((state) => state.acknowledgedByRunKey);
   const merged = enabled
     ? mergeThreadWorkflowRuns(live.data ?? undefined, about.data ?? undefined, threadId)
     : { runs: [], questions: [] };
@@ -60,10 +60,8 @@ export function ThreadWorkflowsPanel({ threadRef }: { readonly threadRef: Scoped
     merged.questions.map((question) => [question.runId, question] as const),
   );
   const { attention, history } = partitionThreadWorkflowRuns({
-    environmentId,
     runs: visibleRuns,
     questions: merged.questions,
-    acknowledgedByRunKey,
   });
 
   if (visibleRuns.length === 0) {
@@ -106,7 +104,7 @@ export function ThreadWorkflowsPanel({ threadRef }: { readonly threadRef: Scoped
       openQuestion !== null
         ? readWorkflowQuestion(openQuestion).title
         : stepName !== null && run.endedAt === null
-          ? `${run.workflow} · ${stepName}`
+          ? `${run.workflow} · ${workflowStepTitle(stepName, m)}`
           : run.workflow;
     return (
       <li key={run.runId}>
@@ -162,11 +160,7 @@ export function ThreadWorkflowsPanel({ threadRef }: { readonly threadRef: Scoped
   return (
     <div className="h-full overflow-y-auto p-3">
       <div className="space-y-4">
-        {attention.length === 0 ? (
-          <p className="px-2 text-sm text-muted-foreground">
-            <T>All runs acknowledged.</T>
-          </p>
-        ) : (
+        {attention.length === 0 ? null : (
           <ul className="space-y-1">{attention.map((run) => renderRun(run))}</ul>
         )}
         {history.length === 0 ? null : (

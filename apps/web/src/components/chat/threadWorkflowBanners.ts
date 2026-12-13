@@ -3,7 +3,6 @@ import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "~/i18n/messages";
-import { isWorkflowRunAcknowledged } from "~/workflowAckStore";
 
 /** What one run needs from the person, in the order a banner shows it. */
 export type ThreadWorkflowNotice =
@@ -51,8 +50,8 @@ function noticeOf(
 
 /**
  * The notices for a thread's runs, the one that needs a person first. An open question always
- * stays. A dismissed run, or one already acknowledged — cancelled and skipped count as such —
- * stays out. `startedRunIds` remains so a caller can still say which runs this session started.
+ * stays. A dismissed run stays out. `startedRunIds` remains so a caller can still say which runs
+ * this session started.
  */
 export function threadWorkflowNotices(input: {
   readonly runs: ReadonlyArray<WorkflowRun>;
@@ -60,19 +59,11 @@ export function threadWorkflowNotices(input: {
   /** Runs this session started from this composer. */
   readonly startedRunIds: ReadonlySet<string>;
   readonly dismissedRunIds?: ReadonlySet<string>;
-  readonly environmentId?: string;
-  readonly acknowledgedByRunKey?: Readonly<Record<string, string>>;
 }): ReadonlyArray<ThreadWorkflowNotice> {
-  const environmentId = input.environmentId ?? "";
-  const acknowledgedByRunKey = input.acknowledgedByRunKey ?? {};
   const openQuestionRunIds = new Set(input.questions.map((question) => question.runId));
   const notices = input.runs.flatMap((run) => {
     const hasOpenQuestion = openQuestionRunIds.has(run.runId);
-    if (
-      !hasOpenQuestion &&
-      (input.dismissedRunIds?.has(run.runId) === true ||
-        isWorkflowRunAcknowledged(run, environmentId, acknowledgedByRunKey))
-    ) {
+    if (!hasOpenQuestion && input.dismissedRunIds?.has(run.runId) === true) {
       return [];
     }
     const notice = noticeOf(run, input.questions);
@@ -84,6 +75,51 @@ export function threadWorkflowNotices(input: {
       right.run.updatedAt.localeCompare(left.run.updatedAt) ||
       right.run.runId.localeCompare(left.run.runId),
   );
+}
+
+const ATTENTION_RANK = (run: Pick<WorkflowRun, "status">): number =>
+  run.status === "paused" ? 2 : 1;
+
+/**
+ * A thread's runs split the way a subagent's do: what is still open — waiting on a person,
+ * running, or paused — stays in the main list, and endings fold into the collapsed history.
+ * An open question keeps its run in the main list whatever the run's status says.
+ */
+export function partitionThreadWorkflowRuns(input: {
+  readonly runs: ReadonlyArray<WorkflowRun>;
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+}): {
+  readonly attention: ReadonlyArray<WorkflowRun>;
+  readonly history: ReadonlyArray<WorkflowRun>;
+} {
+  const questionRunIds = new Set(input.questions.map((question) => question.runId));
+  const attention: Array<{ readonly run: WorkflowRun; readonly rank: number }> = [];
+  const history: WorkflowRun[] = [];
+  for (const run of input.runs) {
+    if (questionRunIds.has(run.runId)) {
+      attention.push({ run, rank: 0 });
+      continue;
+    }
+    if (run.endedAt !== null || ENDED_STATUSES.has(run.status)) {
+      history.push(run);
+      continue;
+    }
+    attention.push({ run, rank: ATTENTION_RANK(run) });
+  }
+  attention.sort(
+    (left, right) =>
+      left.rank - right.rank ||
+      right.run.updatedAt.localeCompare(left.run.updatedAt) ||
+      right.run.runId.localeCompare(left.run.runId),
+  );
+  history.sort(
+    (left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt) || right.runId.localeCompare(left.runId),
+  );
+  return {
+    attention: attention.map((entry) => entry.run),
+    history,
+  };
 }
 
 /** A change worth telling the person about, once, when a run reaches it. */

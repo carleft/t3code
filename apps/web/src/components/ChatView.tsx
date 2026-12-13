@@ -454,11 +454,7 @@ import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
-import {
-  branchMismatchBannerItem,
-  extensionStatusBannerItem,
-  threadWorkflowBannerItems,
-} from "./chat/ThreadActivityBanners";
+import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import {
   ThreadWorkflowStartedRunIdsContext,
   useThreadWorkflowRuns,
@@ -3132,27 +3128,6 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const resumeWorkflowRun = useAtomCommand(serverEnvironment.resumeWorkflowRun, {
-    label: "workflow resume",
-    reportFailure: false,
-  });
-  const threadWorkflowBannerItemList = threadWorkflowBannerItems({
-    notices: threadWorkflows.notices,
-    onOpenRun: openWorkflowRunInPanel,
-    cardsInTimeline: true,
-    onResume: (runId) => {
-      void resumeWorkflowRun({ environmentId, input: { runId } }).then((result) => {
-        if (result._tag === "Failure") {
-          setThreadError(
-            threadId,
-            thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
-              gt`Could not resume the workflow.`,
-          );
-        }
-      });
-    },
-    onDismiss: threadWorkflows.dismiss,
-  });
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
@@ -3235,7 +3210,6 @@ export default function ChatView(props: ChatViewProps) {
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
-        ...threadWorkflowBannerItemList,
       ];
     }
     return [
@@ -3249,7 +3223,6 @@ export default function ChatView(props: ChatViewProps) {
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,
-      ...threadWorkflowBannerItemList,
       branchMismatchBannerItem(
         {
           mismatchKey: activeBranchMismatchKey,

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { workflowStatusDotClass } from "./ThreadWorkflowTimelineCard";
 import {
+  partitionThreadWorkflowRuns,
   threadWorkflowBannerNotices,
   threadWorkflowNotices,
   threadWorkflowSeen,
@@ -94,18 +95,22 @@ describe("threadWorkflowNotices", () => {
     expect(reasoned).toMatchObject({ kind: "question", quickChoices: [] });
   });
 
-  it("drops dismissed, acknowledged, cancelled, and skipped runs", () => {
+  it("drops dismissed runs and leaves endings for the banner filter", () => {
     const notices = threadWorkflowNotices({
       runs: [
-        run({ runId: "skipped", status: "skipped" }),
-        run({ runId: "mine", status: "skipped" }),
-        run({ runId: "cancelled", status: "cancelled", endedAt: "2026-01-01T00:02:00.000Z" }),
-        run({ runId: "dismissed", status: "completed", endedAt: "2026-01-01T00:02:00.000Z" }),
+        run({ runId: "skipped", status: "skipped", updatedAt: "2026-01-01T00:01:00.000Z" }),
+        run({ runId: "mine", status: "skipped", updatedAt: "2026-01-01T00:00:00.000Z" }),
         run({
-          runId: "acked",
+          runId: "cancelled",
+          status: "cancelled",
+          updatedAt: "2026-01-01T00:02:00.000Z",
+          endedAt: "2026-01-01T00:02:00.000Z",
+        }),
+        run({
+          runId: "dismissed",
           status: "completed",
-          updatedAt: "2026-01-01T00:03:00.000Z",
-          endedAt: "2026-01-01T00:03:00.000Z",
+          updatedAt: "2026-01-01T00:05:00.000Z",
+          endedAt: "2026-01-01T00:05:00.000Z",
         }),
         run({
           runId: "kept",
@@ -113,68 +118,70 @@ describe("threadWorkflowNotices", () => {
           updatedAt: "2026-01-01T00:04:00.000Z",
           endedAt: "2026-01-01T00:04:00.000Z",
         }),
-        run({ runId: "asking", status: "skipped" }),
+        run({ runId: "asking", status: "skipped", updatedAt: "2026-01-01T00:03:00.000Z" }),
       ],
       questions: [question({ runId: "asking" })],
       startedRunIds: new Set(["mine"]),
       dismissedRunIds: new Set(["dismissed"]),
-      environmentId: "env",
-      acknowledgedByRunKey: {
-        "env\u0000acked": "2026-01-01T00:03:00.000Z",
-      },
     });
-    expect(notices.map((notice) => notice.run.runId)).toEqual(["asking", "kept"]);
+    expect(notices.map((notice) => notice.run.runId)).toEqual([
+      "asking",
+      "kept",
+      "cancelled",
+      "skipped",
+      "mine",
+    ]);
+  });
+});
+
+describe("partitionThreadWorkflowRuns", () => {
+  const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+
+  it("keeps open work and pauses, and archives every ending", () => {
+    const { attention, history } = partitionThreadWorkflowRuns({
+      questions: [question({ runId: "ask-old" }), question({ runId: "ask-new" })],
+      runs: [
+        run({ runId: "done-old", status: "completed", updatedAt: at(1), endedAt: at(1) }),
+        run({ runId: "paused-old", status: "paused", updatedAt: at(2) }),
+        run({ runId: "done-acked", status: "completed", updatedAt: at(3), endedAt: at(3) }),
+        run({ runId: "paused-acked", status: "paused", updatedAt: at(4) }),
+        run({ runId: "active-old", status: "running", updatedAt: at(5) }),
+        run({ runId: "ask-old", status: "waiting", updatedAt: at(6) }),
+        run({ runId: "stopped-new", status: "stopped", updatedAt: at(7), endedAt: at(7) }),
+        run({ runId: "active-new", status: "waiting", updatedAt: at(8) }),
+        run({ runId: "paused-new", status: "paused", updatedAt: at(9) }),
+        run({ runId: "ask-new", status: "running", updatedAt: at(10) }),
+        run({ runId: "cancelled", status: "cancelled", updatedAt: at(11), endedAt: at(11) }),
+        run({ runId: "skipped", status: "skipped", updatedAt: at(12) }),
+        run({ runId: "stale", status: "completed", updatedAt: at(13), endedAt: at(13) }),
+      ],
+    });
+    expect(attention.map((entry) => entry.runId)).toEqual([
+      "ask-new",
+      "ask-old",
+      "active-new",
+      "active-old",
+      "paused-new",
+      "paused-acked",
+      "paused-old",
+    ]);
+    expect(history.map((entry) => entry.runId)).toEqual([
+      "stale",
+      "skipped",
+      "cancelled",
+      "stopped-new",
+      "done-acked",
+      "done-old",
+    ]);
   });
 
-  it("brings a confirmed run back when a retry changes its updatedAt", () => {
-    const acknowledged = {
-      "env\u0000paused": "2026-01-01T00:01:00.000Z",
-    };
-    expect(
-      threadWorkflowNotices({
-        runs: [
-          run({
-            runId: "paused",
-            status: "paused",
-            updatedAt: "2026-01-01T00:01:00.000Z",
-          }),
-        ],
-        questions: [],
-        startedRunIds: new Set(),
-        environmentId: "env",
-        acknowledgedByRunKey: acknowledged,
-      }),
-    ).toEqual([]);
-    expect(
-      threadWorkflowNotices({
-        runs: [
-          run({
-            runId: "paused",
-            status: "running",
-            updatedAt: "2026-01-01T00:02:00.000Z",
-          }),
-        ],
-        questions: [],
-        startedRunIds: new Set(),
-        environmentId: "env",
-        acknowledgedByRunKey: acknowledged,
-      }).map((notice) => notice.kind),
-    ).toEqual(["active"]);
-    expect(
-      threadWorkflowNotices({
-        runs: [
-          run({
-            runId: "paused",
-            status: "paused",
-            updatedAt: "2026-01-01T00:03:00.000Z",
-          }),
-        ],
-        questions: [],
-        startedRunIds: new Set(),
-        environmentId: "env",
-        acknowledgedByRunKey: acknowledged,
-      }).map((notice) => [notice.kind, notice.run.runId]),
-    ).toEqual([["paused", "paused"]]);
+  it("keeps a run that still has an open question out of history", () => {
+    const { attention, history } = partitionThreadWorkflowRuns({
+      questions: [question({ runId: "asking" })],
+      runs: [run({ runId: "asking", status: "cancelled", endedAt: "t1" })],
+    });
+    expect(attention.map((entry) => entry.runId)).toEqual(["asking"]);
+    expect(history).toEqual([]);
   });
 });
 
@@ -265,18 +272,23 @@ describe("threadWorkflowBannerNotices", () => {
           endedAt: "2026-01-01T00:03:00.000Z",
         }),
         run({ runId: "working" }),
-        run({ runId: "cancelled", status: "cancelled", endedAt: "2026-01-01T00:02:00.000Z" }),
+        run({
+          runId: "cancelled",
+          status: "cancelled",
+          updatedAt: "2026-01-01T00:02:00.000Z",
+          endedAt: "2026-01-01T00:02:00.000Z",
+        }),
         run({ runId: "skipped", status: "skipped" }),
       ],
       questions: [],
       startedRunIds: new Set(),
-      environmentId: "env",
-      acknowledgedByRunKey: {},
     });
     expect(notices.map((notice) => [notice.kind, notice.run.runId])).toEqual([
       ["active", "working"],
       ["ended", "ended"],
       ["ended", "stopped"],
+      ["ended", "cancelled"],
+      ["ended", "skipped"],
     ]);
     expect(
       threadWorkflowBannerNotices(notices, true).map((notice) => [notice.kind, notice.run.runId]),
