@@ -1,27 +1,43 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+# t3-custom
 
-<h1 align="center">T3 Code</h1>
+> **非官方个人定制 Fork（Unofficial Fork）**  
+> 本仓库基于 [pingdotgg/t3code](https://github.com/pingdotgg/t3code) 的 MIT 开源源码自动同步并附加个人定制改动，**与 T3 Tools, Inc. 无任何关联、授权或背书**（Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.）。如需官方原版，请前往 [官方仓库](https://github.com/pingdotgg/t3code) 或 [t3.codes](https://t3.codes)。
 
-<p align="center">The open-source control plane for coding agents.</p>
+自动跟随官方 T3 Code 正式版（GitHub Actions 每 2 小时检测、自动合并并跑通检查测试后才打 `custom/vX.Y.Z-N` 标签），本机通过 `t3-custom` 一键完成 macOS arm64 构建、固定签名与切换。
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+## 一键安装（macOS arm64）
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+```bash
+curl -fsSL https://raw.githubusercontent.com/carleft/t3code/t3-custom/custom/install.sh | sh
+```
+
+上面的命令只安装 `t3-custom` 脚本本身；首次装好后，在 **macOS 系统终端** 运行 `t3-custom update` 完成构建与切换。装好后无需保留源码仓库；日常升级同样用 `t3-custom update`，**不要**用官方 `t3 update` 或界面自动更新覆盖。
+
+## 相比官方版的定制改动
+
+- **本地 Codex 代理额度展示（magpie）**：展示本地代理额度，不改变原有请求路由（仅作用于本机重编的 Server + Web，官方移动端仍可能按普通额度处理）。
+- **额度恢复自动清错**：收到实时用量窗口后自动清除 `probeFailed` 状态。
+- **Loopback 配对模式**：新增 `t3 pair --loopback`，即使开启 LAN 或 T3 Connect 也使用本机回环地址配对，默认名称为 `loopback`。
+- **内置 T3 Connect 公共配置**：构建时从 `.env.example` 自动注入 4 项生产公共配置。
+- **固定 Apple Development 签名**：使用固定身份重签，升级后 macOS 辅助功能（TCC）授权不失效。
+- **自动跟随官方正式版**：仅 CI 全绿才发布 `custom/v*` 标签，失败只发 Issue 告警，不推送坏版本。
+
+## 高频命令
+
+| 命令                  | 说明                                        | 在哪跑             |
+| --------------------- | ------------------------------------------- | ------------------ |
+| `t3-custom status`    | 查看当前版本、本地缓存及是否有新版          | 哪都能跑           |
+| `t3-custom update`    | 安装/升级到最新已验证的定制版（**最常用**） | **macOS 系统终端** |
+| `t3-custom rollback`  | 一键回滚到上一版本                          | **macOS 系统终端** |
+| `t3-custom uninstall` | 切回同基础版本的官方原版并卸载 `t3-custom`  | **macOS 系统终端** |
+
+完整 9 条命令、参数说明、自动化流程与冲突处理见 [**`custom/README.md`**](./custom/README.md)。
+
+---
+
+## 上游原版说明（T3 Code Upstream README）
+
+> 以下保留上游原版 README 正文，仅作功能参考。本 Fork 请使用上方 `t3-custom` 安装与升级，勿直接运行下方官方安装命令。
 
 T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
 

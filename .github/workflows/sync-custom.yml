@@ -1,0 +1,351 @@
+name: Sync custom branch with upstream
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Optional upstream stable tag (e.g. v0.1.19). Empty uses releases/latest."
+        required: false
+        type: string
+      force_verify:
+        description: "Run checks and tests even if HEAD is already synced and tagged."
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches:
+      - t3-custom
+
+concurrency:
+  group: t3-custom-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  UPSTREAM_REPO: pingdotgg/t3code
+  CUSTOM_BRANCH: t3-custom
+  ALERT_LABEL: custom-sync
+
+jobs:
+  sync:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout t3-custom
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: t3-custom
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch existing custom tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+
+      - name: Resolve target upstream release
+        id: target
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.target_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+            if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "::error::Invalid target_tag: $tag (expected vX.Y.Z)"
+              exit 1
+            fi
+            ver="${BASH_REMATCH[1]}"
+            release_json="$(gh api "repos/${UPSTREAM_REPO}/releases/tags/${tag}")"
+            is_stable="$(jq -r '(.draft | not) and (.prerelease | not)' <<<"$release_json")"
+            if [[ "$is_stable" != "true" ]]; then
+              echo "::error::Release ${tag} is a draft or prerelease"
+              exit 1
+            fi
+          else
+            release_json="$(gh api "repos/${UPSTREAM_REPO}/releases/latest")"
+            tag="$(jq -r '.tag_name' <<<"$release_json")"
+            if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "Skipping non-stable latest release: $tag"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            ver="${BASH_REMATCH[1]}"
+          fi
+          has_arm64="$(jq -r --arg name "t3-${ver}-darwin-arm64.tar.gz" 'any(.assets[]; .name == $name)' <<<"$release_json")"
+          has_sums="$(jq -r 'any(.assets[]; .name == "SHA256SUMS")' <<<"$release_json")"
+          if [[ "$has_arm64" != "true" || "$has_sums" != "true" ]]; then
+            echo "Release ${tag} assets not ready yet (arm64=${has_arm64}, sums=${has_sums}); skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
+          echo "Target upstream release: ${tag}"
+
+      - name: Check sync state and merge upstream
+        id: merge
+        if: steps.target.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.target.outputs.tag }}
+          FORCE_VERIFY: ${{ inputs.force_verify }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          orig_head="$(git rev-parse --short HEAD)"
+          echo "orig_head=${orig_head}" >> "$GITHUB_OUTPUT"
+          git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}"
+          if git merge-base --is-ancestor "refs/tags/${UPSTREAM_TAG}" HEAD; then
+            is_ancestor=true
+          else
+            is_ancestor=false
+          fi
+          head_tag="$(
+            git tag --points-at HEAD "custom/${UPSTREAM_TAG}-*" \
+              | grep -E "^custom/${UPSTREAM_TAG//./\\.}-(0|[1-9][0-9]*)$" \
+              | head -n 1 || true
+          )"
+          if [[ "$is_ancestor" == "true" && -n "$head_tag" && "$FORCE_VERIFY" != "true" ]]; then
+            echo "Already synced to ${UPSTREAM_TAG} at ${head_tag}; nothing to do."
+            echo "noop=true" >> "$GITHUB_OUTPUT"
+            echo "needs_push=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "noop=false" >> "$GITHUB_OUTPUT"
+          if [[ "$is_ancestor" == "true" ]]; then
+            newer_base="$(
+              git tag --merged HEAD 'v[0-9]*.[0-9]*.[0-9]*' \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                | sort -V \
+                | tail -n 1 || true
+            )"
+            if [[ -n "$newer_base" && "$newer_base" != "$UPSTREAM_TAG" ]]; then
+              echo "::error::HEAD already includes newer upstream tag ${newer_base}; refusing to tag as ${UPSTREAM_TAG}."
+              exit 1
+            fi
+            echo "HEAD already includes ${UPSTREAM_TAG}; running verification."
+            echo "needs_push=$( [[ -z "$head_tag" ]] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "t3-custom-bot"
+          git config user.email "t3-custom-bot@users.noreply.github.com"
+          if ! git merge --no-edit -m "chore(custom): merge upstream ${UPSTREAM_TAG} [skip ci]" "refs/tags/${UPSTREAM_TAG}"; then
+            conflicts="$(git diff --name-only --diff-filter=U | sort)"
+            git merge --abort || true
+            echo "conflicts<<EOF" >> "$GITHUB_OUTPUT"
+            echo "$conflicts" >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+            echo "stage=merge-conflict" >> "$GITHUB_OUTPUT"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "needs_push=true" >> "$GITHUB_OUTPUT"
+          echo "Merged ${UPSTREAM_TAG} cleanly."
+
+      - name: Setup CI dependencies
+        if: steps.target.outputs.skip != 'true' && steps.merge.outputs.noop != 'true'
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Verify custom changes
+        id: verify
+        if: steps.target.outputs.skip != 'true' && steps.merge.outputs.noop != 'true'
+        shell: bash
+        env:
+          UPSTREAM_TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          log_file="${RUNNER_TEMP}/sync-verify.log"
+          : > "$log_file"
+          mapfile -t raw_changed < <(
+            git diff --name-only --diff-filter=ACMR "refs/tags/${UPSTREAM_TAG}..HEAD" -- \
+              . ':(exclude)custom/' ':(exclude).github/workflows/sync-custom.yml'
+          )
+          changed=()
+          for f in "${raw_changed[@]}"; do
+            [[ -f "$f" ]] && changed+=("$f")
+          done
+          if (( ${#changed[@]} > 0 )); then
+            echo "=== effect-tsgo vp check (${#changed[@]} files) ===" | tee -a "$log_file"
+            if ! effect-tsgo vp check --no-error-on-unmatched-pattern "${changed[@]}" 2>&1 | tee -a "$log_file"; then
+              echo "stage=check-failed" >> "$GITHUB_OUTPUT"
+              echo "log_file=$log_file" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          fi
+          missing_tests=()
+          mapfile -t all_tests < <(
+            {
+              [[ -f custom/tests.txt ]] && cat custom/tests.txt
+              for f in "${changed[@]}"; do
+                [[ "$f" == *.test.ts || "$f" == *.test.tsx ]] && printf '%s\n' "$f"
+              done
+            } | sed '/^$/d' | sort -u
+          )
+          tests=()
+          for t in "${all_tests[@]}"; do
+            if [[ -f "$t" ]]; then
+              tests+=("$t")
+            else
+              missing_tests+=("$t")
+            fi
+          done
+          if (( ${#missing_tests[@]} > 0 )); then
+            echo "Missing test files from custom/tests.txt: ${missing_tests[*]}" | tee -a "$log_file"
+            echo "stage=missing-tests" >> "$GITHUB_OUTPUT"
+            echo "log_file=$log_file" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if (( ${#tests[@]} > 0 )); then
+            echo "=== vp test run (${#tests[@]} files) ===" | tee -a "$log_file"
+            if ! vp test run "${tests[@]}" 2>&1 | tee -a "$log_file"; then
+              echo "stage=test-failed" >> "$GITHUB_OUTPUT"
+              echo "log_file=$log_file" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          fi
+          echo "=== custom scripts syntax check ===" | tee -a "$log_file"
+          if ! (python3 -m py_compile custom/t3-custom && sh -n custom/install.sh) 2>&1 | tee -a "$log_file"; then
+            echo "stage=custom-script-check-failed" >> "$GITHUB_OUTPUT"
+            echo "log_file=$log_file" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "=== vp run --filter t3 build:bundle ===" | tee -a "$log_file"
+          if ! vp run --filter t3 build:bundle 2>&1 | tee -a "$log_file"; then
+            echo "stage=bundle-failed" >> "$GITHUB_OUTPUT"
+            echo "log_file=$log_file" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      - name: Push branch and custom tag
+        id: publish
+        if: steps.target.outputs.skip != 'true' && steps.merge.outputs.noop != 'true' && steps.merge.outputs.needs_push == 'true'
+        shell: bash
+        env:
+          UPSTREAM_TAG: ${{ steps.target.outputs.tag }}
+          UPSTREAM_VER: ${{ steps.target.outputs.ver }}
+          CUSTOM_SYNC_TOKEN: ${{ secrets.CUSTOM_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CUSTOM_SYNC_TOKEN" ]]; then
+            echo "::error::Missing CUSTOM_SYNC_TOKEN secret"
+            exit 1
+          fi
+          max_rev=-1
+          while IFS= read -r existing; do
+            [[ "$existing" =~ ^custom/${UPSTREAM_TAG//./\\.}-(0|[1-9][0-9]*)$ ]] || continue
+            rev="${BASH_REMATCH[1]}"
+            if (( rev > max_rev )); then
+              max_rev="$rev"
+            fi
+          done < <(git tag -l "custom/${UPSTREAM_TAG}-*")
+          next_rev=$((max_rev + 1))
+          new_tag="custom/${UPSTREAM_TAG}-${next_rev}"
+          app_ver="${UPSTREAM_VER}+custom.${next_rev}"
+          git config user.name "t3-custom-bot"
+          git config user.email "t3-custom-bot@users.noreply.github.com"
+          git tag -a "$new_tag" -m "t3-custom ${app_ver}"
+          auth_header="$(printf 'x-access-token:%s' "$CUSTOM_SYNC_TOKEN" | base64 -w 0)"
+          echo "::add-mask::${auth_header}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+            push --atomic origin "HEAD:refs/heads/${CUSTOM_BRANCH}" "refs/tags/${new_tag}"
+          echo "tag=${new_tag}" >> "$GITHUB_OUTPUT"
+          echo "app_ver=${app_ver}" >> "$GITHUB_OUTPUT"
+          echo "Published ${new_tag} (${app_ver})"
+
+      - name: Close resolved sync alert issues
+        continue-on-error: true
+        if: success() && steps.target.outputs.skip != 'true' && steps.merge.outputs.noop != 'true' && steps.publish.outputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_TAG: ${{ steps.publish.outputs.tag }}
+          APP_VER: ${{ steps.publish.outputs.app_ver }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          open_issues="$(
+            gh issue list --repo "$GITHUB_REPOSITORY" --label "$ALERT_LABEL" --state open --json number,body \
+              | jq -r '.[] | select((.body // "") | contains("<!-- t3-custom-sync:")) | .number'
+          )"
+          for num in $open_issues; do
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "已自动完成同步并发布标签 \`${NEW_TAG}\`（\`${APP_VER}\`）。Run: ${RUN_URL}"
+            gh issue close "$num" --repo "$GITHUB_REPOSITORY"
+          done
+
+      - name: Notify on conflict or failure
+        if: failure() && steps.target.outputs.tag != '' && steps.publish.outputs.tag == ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.target.outputs.tag }}
+          ORIG_HEAD: ${{ steps.merge.outputs.orig_head }}
+          STAGE: ${{ steps.merge.outputs.stage || steps.verify.outputs.stage || 'sync-failed' }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          LOG_FILE: ${{ steps.verify.outputs.log_file }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          head_sha="${ORIG_HEAD:-$(git rev-parse --short HEAD)}"
+          gh label create "$ALERT_LABEL" --repo "$GITHUB_REPOSITORY" --color d93f0b --force >/dev/null 2>&1 || true
+          marker="<!-- t3-custom-sync:${UPSTREAM_TAG} -->"
+          dedup_marker="<!-- t3-custom-dedup:${UPSTREAM_TAG}:${head_sha}:${STAGE} -->"
+          existing_num="$(
+            gh issue list --repo "$GITHUB_REPOSITORY" --label "$ALERT_LABEL" --state open --json number,body \
+              | jq -r --arg m "$marker" '.[] | select((.body // "") | contains($m)) | .number' | head -n 1
+          )"
+          if [[ -n "$existing_num" ]]; then
+            existing_body="$(gh issue view "$existing_num" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')"
+            comments_bodies="$(gh issue view "$existing_num" --repo "$GITHUB_REPOSITORY" --json comments --jq '[.comments[].body] | join("\n")')"
+            if grep -qF "$dedup_marker" <<<"${existing_body}"$'\n'"${comments_bodies}"; then
+              echo "Issue #${existing_num} already records ${UPSTREAM_TAG} (${head_sha}, ${STAGE}); skipping duplicate comment."
+              exit 0
+            fi
+          fi
+          details=""
+          if [[ -n "$CONFLICTS" ]]; then
+            details=$'冲突文件：\n```\n'"${CONFLICTS}"$'\n```'
+          elif [[ -n "$LOG_FILE" && -f "$LOG_FILE" ]]; then
+            tail_log="$(tail -n 80 "$LOG_FILE")"
+            details=$'失败日志（末尾 80 行）：\n```\n'"${tail_log}"$'\n```'
+          fi
+          body="$(cat <<EOF
+          ${marker}
+          ${dedup_marker}
+
+          自动同步上游正式版 \`${UPSTREAM_TAG}\` 在阶段 \`${STAGE}\` 失败（当前基线 \`${head_sha}\`），未推送代码也未创建 tag。
+
+          ${details}
+
+          处理方式：
+          \`\`\`bash
+          git fetch upstream --tags
+          git checkout t3-custom
+          git merge ${UPSTREAM_TAG}
+          # 解决冲突并跑通检查与测试后推送，Actions 会自动验证并打 tag：
+          git push origin t3-custom
+          \`\`\`
+
+          Run: ${RUN_URL}
+          EOF
+          )"
+          if [[ -n "$existing_num" ]]; then
+            gh issue comment "$existing_num" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" \
+              --label "$ALERT_LABEL" \
+              --title "t3-custom 同步 ${UPSTREAM_TAG} 失败（${STAGE}）" \
+              --body "$body"
+          fi
