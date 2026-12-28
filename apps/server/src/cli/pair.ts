@@ -6,7 +6,12 @@ import {
 } from "@t3tools/contracts/environment";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
+import {
+  formatHostForUrl,
+  isLocalLoopbackHost,
+  isWildcardHost,
+  listensOnLoopback,
+} from "@t3tools/shared/hostClassification";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import { buildPairingAppLink } from "@t3tools/shared/remote";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
@@ -49,6 +54,7 @@ import {
   isLoopbackHost,
   renderTerminalQrCode,
   resolveHeadlessConnectionString,
+  resolveLocalOrigin,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
 import { baseDirFlag, DurationFromString } from "./config.ts";
@@ -215,6 +221,20 @@ const resolveDirectPairingBaseUrl = (
     privateNetworkOnly: state.privateNetworkOnly,
     platform,
   });
+
+const resolveLoopbackPairingBaseUrl = (state: PersistedServerRuntimeState): string | undefined => {
+  if (state.devUrl !== undefined) {
+    const parsed = new URL(state.devUrl);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      isLocalLoopbackHost(parsed.hostname)
+      ? state.devUrl
+      : undefined;
+  }
+  if (!listensOnLoopback(state.host)) {
+    return undefined;
+  }
+  return resolveLocalOrigin(state.host, state.port);
+};
 
 export class DevServerNotProxiableError extends Schema.TaggedError<DevServerNotProxiableError>()(
   "DevServerNotProxiableError",
@@ -562,6 +582,13 @@ const tailscaleFlag = Flag.Boolean("tailscale").pipe(
   Flag.withDefault(false),
 );
 
+const loopbackFlag = Flag.Boolean("loopback").pipe(
+  Flag.withDescription(
+    "Pair through this machine's loopback address, even when LAN or T3 Connect is enabled.",
+  ),
+  Flag.withDefault(false),
+);
+
 const tailscaleServePortFlag = Flag.Int("tailscale-serve-port").pipe(
   Flag.withSchema(PortSchema),
   Flag.withDescription("HTTPS port for Tailscale Serve when --tailscale is enabled."),
@@ -574,6 +601,7 @@ export const pairCommand = Command.make("pair", {
   ttl: ttlFlag,
   label: labelFlag,
   tailscale: tailscaleFlag,
+  loopback: loopbackFlag,
   tailscaleServePort: tailscaleServePortFlag,
 }).pipe(
   Command.withDescription(
@@ -583,6 +611,13 @@ export const pairCommand = Command.make("pair", {
     Effect.gen(function* () {
       const cliLogLevel = yield* GlobalFlag.LogLevel;
       const logLevel = Option.getOrElse(cliLogLevel, () => "Warn" as const);
+
+      if (flags.loopback && flags.tailscale) {
+        return yield* new CliError.UserError({
+          cause: "pair-loopback-tailscale-conflict",
+          userMessage: "`--loopback` and `--tailscale` cannot be used together.",
+        });
+      }
 
       const explicitBaseDir = Option.getOrUndefined(flags.baseDir);
       const target = yield* discoverPairTarget(explicitBaseDir);
@@ -605,7 +640,16 @@ export const pairCommand = Command.make("pair", {
 
       const notes: Array<string> = [];
       let pairingBaseUrl: string;
-      if (flags.tailscale) {
+      if (flags.loopback) {
+        const loopbackBaseUrl = resolveLoopbackPairingBaseUrl(target.state);
+        if (loopbackBaseUrl === undefined) {
+          return yield* new CliError.UserError({
+            cause: "pair-loopback-unavailable",
+            userMessage: `This server is not listening on loopback (${target.state.host ?? target.state.origin}). Restart it with a loopback or wildcard host to pair locally.`,
+          });
+        }
+        pairingBaseUrl = loopbackBaseUrl;
+      } else if (flags.tailscale) {
         // Serve stays on after this command exits, so refuse before turning it on.
         const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
         if (!ManagedLimits.allowsRemoteClients(policy)) {
@@ -622,6 +666,8 @@ export const pairCommand = Command.make("pair", {
         notes.push(...resolved.notes);
       } else {
         pairingBaseUrl = resolveDirectPairingBaseUrl(target.state, yield* HostProcess.Platform);
+      }
+      if (!flags.tailscale && !flags.loopback) {
         if (isLoopbackHost(new URL(pairingBaseUrl).hostname)) {
           const upCommand = yield* resolveHostCliHint(
             "up",
@@ -635,11 +681,11 @@ export const pairCommand = Command.make("pair", {
             "This URL works only from this machine's local network. From elsewhere, re-run with --tailscale or use T3 Connect.",
           );
         }
-        if (target.variant === "dev" && target.state.devUrl === undefined) {
-          notes.push(
-            "This dev server did not record its web URL; restart it so pairing can go through the web origin.",
-          );
-        }
+      }
+      if (target.variant === "dev" && target.state.devUrl === undefined) {
+        notes.push(
+          "This dev server did not record its web URL; restart it so pairing can go through the web origin.",
+        );
       }
 
       const config = yield* makePairServerConfig({ target, logLevel });
@@ -647,14 +693,14 @@ export const pairCommand = Command.make("pair", {
         config,
         scopes: flags.scopes,
         ttl: flags.ttl,
-        label: flags.label,
+        label: flags.loopback ? Option.orElseSome(flags.label, () => "loopback") : flags.label,
       });
       const pairingUrl = buildPairingUrl(pairingBaseUrl, issued.credential);
 
       yield* Console.log(
         formatPairOutput({
           serverLabel: target.descriptor.label,
-          origin: target.state.origin,
+          origin: flags.loopback ? new URL(pairingBaseUrl).origin : target.state.origin,
           pairingUrl,
           token: issued.credential,
           expiresAt: issued.expiresAt,

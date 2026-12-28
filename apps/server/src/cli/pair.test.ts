@@ -331,6 +331,90 @@ describe("t3 pair", () => {
     ),
   );
 
+  it.effect.each([
+    { label: "LAN and T3 Connect enabled", host: "0.0.0.0", connect: true },
+    { label: "LAN and T3 Connect disabled", host: "127.0.0.1", connect: false },
+  ] as const)("mints a loopback pairing link with --loopback when $label", ({ host, connect }) =>
+    withDescriptorServer((origin) =>
+      Effect.gen(function* () {
+        const baseDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "t3-pair-loopback-flag-test-"),
+        );
+        yield* Effect.gen(function* () {
+          const port = Number(new URL(origin).port);
+          const state = yield* makePersistedServerRuntimeState({
+            config: { host, privateNetworkOnly: connect, devUrl: undefined },
+            port,
+          });
+          yield* persistServerRuntimeState({
+            path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+            state: connect
+              ? {
+                  ...state,
+                  connectTunnel: {
+                    pid: process.pid,
+                    hostname: "pair-test.t3coderelay.com",
+                    unreachable: false,
+                  },
+                }
+              : state,
+          });
+
+          const output = yield* captureStdout(
+            runCli(["pair", "--base-dir", baseDir, "--loopback"]),
+          );
+          const loopbackUrl = `http://127.0.0.1:${port}/pair#token=`;
+          const token = /#token=([A-Z2-9]+)/.exec(output)?.[1];
+
+          assert.include(output, `Pairing URL: ${loopbackUrl}`);
+          assert.lengthOf(output.match(/^Pairing URL:/gm) ?? [], 1);
+          assert.isString(token);
+          assert.include(output, `App link: ${buildPairingAppLink(`${loopbackUrl}${token}`)}`);
+
+          const listed = yield* captureStdout(
+            runCli(["auth", "pairing", "list", "--base-dir", baseDir, "--json"]),
+          );
+          const credentials = JSON.parse(listed) as ReadonlyArray<{ readonly label?: string }>;
+          assert.equal(credentials[0]?.label, "loopback");
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => NodeFS.rmSync(baseDir, { recursive: true, force: true })),
+          ),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("rejects deceptive non-loopback dev URLs with --loopback", () =>
+    withDescriptorServer((origin) =>
+      Effect.gen(function* () {
+        const baseDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "t3-pair-loopback-devurl-test-"),
+        );
+        yield* Effect.gen(function* () {
+          const port = Number(new URL(origin).port);
+          const state = yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: new URL("http://127.evil.example:5173") },
+            port,
+          });
+          yield* persistServerRuntimeState({
+            path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+            state,
+          });
+
+          const error = yield* provideCliTestLayers(
+            runCli(["pair", "--base-dir", baseDir, "--loopback"]).pipe(Effect.flip),
+          );
+          assert.include(String(error), "not listening on loopback");
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => NodeFS.rmSync(baseDir, { recursive: true, force: true })),
+          ),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("refuses --tailscale before turning on Serve when the policy keeps clients local", () =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
