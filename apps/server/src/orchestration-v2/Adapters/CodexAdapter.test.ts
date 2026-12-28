@@ -4464,7 +4464,20 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       resetAt: allowanceResetAt,
     },
     {
+      name: "magpie-first-request",
+      magpie: true,
+      account: exhaustedAllowance,
+      expectedClass: "provider_error" as const,
+    },
+    {
+      name: "magpie-exhausted-login",
+      magpie: true,
+      account: exhaustedAllowance,
+      expectedClass: "provider_error" as const,
+    },
+    {
       name: "quota-message",
+      magpie: true,
       details: "You’ve hit your usage limit. Try again at Nov 11th, 2033 3:37 PM.",
       expectedClass: "usage_limit" as const,
       resetAt: DateTime.formatIso(
@@ -4480,12 +4493,18 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         "details" in testCase
           ? testCase.details
           : "exceeded retry limit, last status: 429 Too Many Requests";
-      const readsAccount = "account" in testCase;
+      const magpie = "magpie" in testCase;
+      const readsAccount = !magpie && "account" in testCase;
       const { harness, thread, controller } = yield* openCodexHarness({
         scenario: `retry-stall-${testCase.name}`,
         client: {
           onTurnStart: ({ threadId, turnId, controller }) =>
             Effect.gen(function* () {
+              if (magpie && testCase.name !== "magpie-first-request") {
+                yield* controller.emitNotification("account/rateLimits/updated", {
+                  rateLimits: exhaustedAllowance,
+                });
+              }
               yield* controller.emitError({
                 threadId,
                 turnId,
@@ -4507,11 +4526,16 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
           onTurnInterrupt: ({ threadId, turnId, controller }) =>
             controller.completeTurn({ threadId, turnId, status: "interrupted" }),
           onRequest: (method, _params, _ctrl, fallback) =>
-            method === "account/rateLimits/read"
-              ? "account" in testCase && testCase.account
-                ? Effect.succeed({ rateLimits: testCase.account })
-                : Effect.fail(codexRpcError(method, -32600, "Not signed in."))
-              : fallback(),
+            magpie && method === "config/read"
+              ? Effect.succeed({
+                  config: { openai_base_url: "http://localhost:8317/backend-api/codex" },
+                  origins: {},
+                })
+              : method === "account/rateLimits/read"
+                ? "account" in testCase && testCase.account
+                  ? Effect.succeed({ rateLimits: testCase.account })
+                  : Effect.fail(codexRpcError(method, -32600, "Not signed in."))
+                : fallback(),
         },
       });
       const turn = yield* thread.startTurn("Continue.");

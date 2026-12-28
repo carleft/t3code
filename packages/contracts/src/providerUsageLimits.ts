@@ -61,6 +61,8 @@ export const ServerProviderUsageLimits = Schema.Struct({
   ),
   /** Limits need T3 to read the provider's sign-in, and the user has not allowed usage access yet. */
   needsUsageAccess: Schema.optional(Schema.Literal(true)),
+  /** Usage shown for reference only: it does not decide whether this provider's models are exhausted. */
+  displayOnly: Schema.optional(Schema.Literal(true)),
   unavailable: Schema.optional(
     Schema.Struct({
       reason: Schema.Literals(["unsupported", "probeFailed"]),

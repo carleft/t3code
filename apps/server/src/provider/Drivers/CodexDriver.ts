@@ -1,6 +1,7 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { CodexSettings } from "@t3tools/contracts/settings";
+import type { ServerProviderAuth } from "@t3tools/contracts/server";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -244,7 +245,18 @@ export const CodexDriver: ProviderDriver<
         : config;
     const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
     const processEnv = withCodexSqliteHome(homeLayout, instanceEnv);
-    let login = { changed: Deferred.makeUnsafe<void>(), account: "" };
+    const newLogin = () => ({ changed: Deferred.makeUnsafe<void>(), account: "", checkedAt: "" });
+    let login = newLogin();
+    // Health and usage probes can finish out of order, even within one auth.json generation.
+    const confirmLogin = (
+      checked: typeof login,
+      at: string,
+      { email, workspaceId }: Pick<ServerProviderAuth, "email" | "workspaceId">,
+    ) => {
+      if (checked !== login || at < login.checkedAt || !email || !workspaceId) return;
+      login.checkedAt = at;
+      login.account = `${email}\0${workspaceId}`;
+    };
     const continuationIdentity = codexContinuationIdentity(homeLayout);
     const stampInstance = withInstanceIdentity({
       instanceId,
@@ -322,6 +334,9 @@ export const CodexDriver: ProviderDriver<
           {
             onUsageLimits: (update) => snapshot.applyUsageLimits(update),
             usageLogin: () => login,
+            displayOnlyUsage: Effect.suspend(() => snapshot.getSnapshot).pipe(
+              Effect.map((value) => value.usageLimits?.displayOnly === true),
+            ),
             models: Effect.suspend(() => snapshot.getSnapshot).pipe(
               Effect.map((value) => value.models),
             ),
@@ -372,14 +387,17 @@ export const CodexDriver: ProviderDriver<
       checkProvider: Effect.gen(function* () {
         const checked = login;
         const provider = yield* checkProvider;
-        const { email, workspaceId } = provider.auth;
-        // An auth.json rewrite can renew the same login. Only trust a probe from this generation.
-        if (checked === login && email && workspaceId) {
-          login.account = `${email}\0${workspaceId}`;
-        }
+        confirmLogin(checked, provider.checkedAt, provider.auth);
         return provider;
       }),
-      checkUsageLimits,
+      checkUsageLimits: Effect.gen(function* () {
+        const checked = login;
+        const result = yield* checkUsageLimits;
+        if (result && "auth" in result && result.auth) {
+          confirmLogin(checked, result.usageLimits.checkedAt, result.auth);
+        }
+        return result;
+      }),
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
@@ -550,7 +568,7 @@ export const CodexDriver: ProviderDriver<
         Stream.tap(() =>
           Effect.sync(() => {
             const previous = login.changed;
-            login = { changed: Deferred.makeUnsafe<void>(), account: "" };
+            login = newLogin();
             Deferred.doneUnsafe(previous, Exit.void);
           }),
         ),

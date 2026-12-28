@@ -13,6 +13,8 @@ export type ProviderUsageLimitsReport = ProviderUsageLimitsUpdate & {
   readonly complete?: boolean;
   /** The user withdrew usage access: drop every window and ask for access again. */
   readonly needsUsageAccess?: true;
+  /** Confirmed route policy for live updates so mismatched routes cannot mix snapshots. */
+  readonly displayOnly?: boolean;
 };
 
 export interface ManagedServerProvider {

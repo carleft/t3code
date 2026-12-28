@@ -59,6 +59,8 @@ export function exhaustedUsageWindow(
   now: number,
   model?: string | null,
 ) {
+  // A display-only report (a local proxy showing the login's quota) says nothing about this route's spend.
+  if (provider?.usageLimits?.displayOnly === true) return undefined;
   const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []);
   // Claude's monthly spend cap covers extra usage when the account has plan windows.
   const hasClaudePlanWindows =

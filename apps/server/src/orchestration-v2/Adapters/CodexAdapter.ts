@@ -37,6 +37,7 @@ import {
   buildCodexInitializeParams,
   codexAppServerEnvironment,
   codexDefaultReasoningEffortOverride,
+  isLocalMagpieQuotaRoute,
   makeCodexPluginSkillsReady,
   resolveCodexAppServerArgs,
 } from "../../provider/CodexProvider.ts";
@@ -1567,6 +1568,7 @@ function failureResetAt(
 }
 
 interface ActiveCodexTurnContext extends CodexSteerState {
+  readonly displayOnlyUsage?: boolean | undefined;
   promptPending?: boolean;
   modelOutputSinceLateInterrupt?: true;
   hookStopReason?: string;
@@ -2526,6 +2528,7 @@ export const createCodexAdapter = Effect.fn("CodexAdapter.createCodexAdapter")(f
     CodexAdapterOptions,
     | "onUsageLimits"
     | "usageLogin"
+    | "displayOnlyUsage"
     | "resolveRuntime"
     | "compatibility"
     | "models"
@@ -2596,6 +2599,7 @@ export interface CodexAdapterOptions {
   readonly clientFactory: CodexAppServerClientFactoryShape;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
   readonly usageLogin?: () => { readonly account: string };
+  readonly displayOnlyUsage?: Effect.Effect<boolean>;
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   /** Enabled skills per workspace, shared with the driver's scan for the composer. */
@@ -2956,6 +2960,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           now,
         });
         const rateLimitSnapshot = yield* Ref.make<CodexRateLimitSnapshot | undefined>(undefined);
+        let confirmedDisplayOnlyRoute: boolean | undefined = undefined;
         const limitedTurnItems = yield* Ref.make(
           new Map<ProviderThreadId, Extract<OrchestrationV2TurnItem, { type: "error" }>>(),
         );
@@ -2997,6 +3002,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             {
               readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
               readonly hasPrompt?: boolean;
+              readonly displayOnlyUsage?: boolean;
               readonly startSent?: boolean;
             }
           >(),
@@ -3518,6 +3524,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const registerRootTurn = Effect.fn("CodexAdapter.registerRootTurn")(function* (input: {
           readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
           readonly hasPrompt?: boolean;
+          readonly displayOnlyUsage?: boolean | undefined;
           readonly nativeTurnId: string;
           readonly startedAt: DateTime.Utc;
           readonly waitForNativeStart?: boolean;
@@ -3537,6 +3544,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           const context: ActiveCodexTurnContext = {
             ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
             ...(input.hasPrompt ? { promptPending: true } : {}),
+            displayOnlyUsage:
+              input.displayOnlyUsage ??
+              (yield* adapterOptions.displayOnlyUsage ?? Effect.succeed(false)),
             input: input.turnInput,
             projectionAppThread: input.turnInput.appThread,
             projectionThreadId: input.turnInput.threadId,
@@ -6464,8 +6474,23 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const update = codexRateLimitsToUpdate(payload.rateLimits, previous);
             // A running app-server can still report the previous login's allowance.
             if (update && adapterOptions.onUsageLimits && isUsageLoginCurrent()) {
+              const hasDisplayOnlyTurn =
+                [...(yield* Ref.get(activeTurns)).values()].some((turn) => turn.displayOnlyUsage) ||
+                [...(yield* Ref.get(pendingRootTurns)).values()].some(
+                  (turn) => turn.displayOnlyUsage,
+                );
+              const displayOnly =
+                hasDisplayOnlyTurn || confirmedDisplayOnlyRoute === true
+                  ? true
+                  : confirmedDisplayOnlyRoute === false
+                    ? false
+                    : undefined;
               const checkedAt = DateTime.formatIso(yield* DateTime.now);
-              yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
+              yield* adapterOptions.onUsageLimits({
+                ...update,
+                checkedAt,
+                ...(displayOnly !== undefined ? { displayOnly } : {}),
+              });
             }
           }).pipe(Effect.orDie),
         );
@@ -6653,6 +6678,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 providerTurn: goalHold.completedTurn,
               });
               const next = yield* registerRootTurn({
+                displayOnlyUsage: goalHold.context.displayOnlyUsage,
                 turnInput: {
                   ...goalHold.context.input,
                   providerTurnOrdinal: goalHold.context.providerTurnOrdinal + 1,
@@ -8139,10 +8165,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   failure.class === "usage_limit"
                     ? {
                         ...failure,
-                        resetAt: failureResetAt(failure, yield* Ref.get(rateLimitSnapshot), {
-                          failedAt: input.completedAt,
-                          zone: codexZone,
-                        }),
+                        resetAt: failureResetAt(
+                          failure,
+                          input.context.displayOnlyUsage
+                            ? undefined
+                            : yield* Ref.get(rateLimitSnapshot),
+                          {
+                            failedAt: input.completedAt,
+                            zone: codexZone,
+                          },
+                        ),
                       }
                     : failure,
                 ...(input.providerRetry === undefined
@@ -8178,10 +8210,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           let current = event;
           if (event.status === "failed" && context.latestProviderFailure?.needsQuotaCheck) {
             // A stalled 429 alone is inconclusive. Use the latest allowance after the account read.
-            const limit = activeCodexUsageLimit(
-              yield* Ref.get(rateLimitSnapshot),
-              yield* DateTime.now,
-            );
+            const limit = context.displayOnlyUsage
+              ? undefined
+              : activeCodexUsageLimit(yield* Ref.get(rateLimitSnapshot), yield* DateTime.now);
             current = {
               ...event,
               failure: limit
@@ -8193,7 +8224,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     retryable: false,
                   }),
             };
-          } else if (event.status === "failed" && event.failure.class === "usage_limit") {
+          } else if (
+            !context.displayOnlyUsage &&
+            event.status === "failed" &&
+            event.failure.class === "usage_limit"
+          ) {
             current = {
               ...event,
               failure: {
@@ -8205,7 +8240,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             };
           }
           yield* emitProviderEvent(current);
-          if (current.status === "failed" && current.failure.class === "usage_limit") {
+          if (
+            !context.displayOnlyUsage &&
+            current.status === "failed" &&
+            current.failure.class === "usage_limit"
+          ) {
             const item = makeProviderFailureTurnItem({
               ...(current.failureItemId === undefined ? {} : { id: current.failureItemId }),
               driver: CODEX_PROVIDER,
@@ -8229,18 +8268,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           event: CodexRootTerminalEvent,
         ) {
           let awaitsReset = false;
-          if (event.status === "failed" && context.latestProviderFailure?.needsQuotaCheck) {
-            const limit = activeCodexUsageLimit(
-              yield* Ref.get(rateLimitSnapshot),
-              yield* DateTime.now,
-            );
-            awaitsReset = limit?.resetAt == null;
-          } else if (event.status === "failed" && event.failure.class === "usage_limit") {
-            // The account read only reports the ordinary allowance, never a sharing cap's reset.
-            awaitsReset =
-              event.failure.resetAt == null &&
-              !classifyCodexManagedError(event.failure.code)?.usageLimit &&
-              codexUsageLimitResetAt(yield* Ref.get(rateLimitSnapshot)) === null;
+          if (!context.displayOnlyUsage && event.status === "failed") {
+            if (context.latestProviderFailure?.needsQuotaCheck) {
+              const limit = activeCodexUsageLimit(
+                yield* Ref.get(rateLimitSnapshot),
+                yield* DateTime.now,
+              );
+              awaitsReset = limit?.resetAt == null;
+            } else if (event.failure.class === "usage_limit") {
+              // The account read only reports the ordinary allowance, never a sharing cap's reset.
+              awaitsReset =
+                event.failure.resetAt == null &&
+                !classifyCodexManagedError(event.failure.code)?.usageLimit &&
+                codexUsageLimitResetAt(yield* Ref.get(rateLimitSnapshot)) === null;
+            }
           }
           if (!awaitsReset) yield* publishRootTerminal(context, event);
           const continued = continuedRuns.get(context.providerTurnId) ?? [context];
@@ -9553,7 +9594,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
-            const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
+            const displayOnlyUsage =
+              config === undefined ? undefined : isLocalMagpieQuotaRoute(config);
+            if (displayOnlyUsage !== undefined) {
+              confirmedDisplayOnlyRoute = displayOnlyUsage;
+            }
+            const pendingTurn = {
+              turnInput,
+              hasPrompt: codexInput.length > 0,
+              startSent: false,
+              ...(displayOnlyUsage === undefined ? {} : { displayOnlyUsage }),
+            };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
               updated.set(threadId, pendingTurn);

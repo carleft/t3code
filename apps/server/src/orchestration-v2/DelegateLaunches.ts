@@ -191,11 +191,17 @@ function checkedAt(provider: UsageReport) {
 function updateLogin(account: Account, report: UsageReport) {
   const { auth } = report;
   if (auth.status !== "authenticated") return;
-  const at = checkedAt(report);
+  const displayOnly = report.usageLimits?.displayOnly === true;
+  // A display-only snapshot confirms the current endpoint but carries no quota
+  // evidence, so its check time, not an older retained probe, dates the identity.
+  const at = displayOnly
+    ? Math.max(Date.parse(report.checkedAt), checkedAt(report))
+    : checkedAt(report);
   const previous = account.login;
   if (previous && at <= previous.at) return;
   const switched = previous && loginChanged(previous.auth, auth);
-  if (switched) {
+  // A display-only switch must not invalidate holds or launches from the prior login.
+  if (switched && !displayOnly) {
     // Only unaccepted starts still occupy a worker. Accepted attempts are
     // observation samples for the previous login.
     for (const [id, launch] of account.launches) {
@@ -221,6 +227,7 @@ function reconcileQuota(
   let confirmedAt = hold.at;
   for (const provider of reports) {
     const { auth, usageLimits } = provider;
+    if (usageLimits?.displayOnly === true) continue;
     if (hold.auth && checkedAt(provider) > hold.at && loginChanged(hold.auth, auth)) return;
     if (!usageLimits || Date.parse(usageLimits.checkedAt) <= hold.at) continue;
     // A subscription check cannot confirm a stored limit for an API key.
@@ -404,11 +411,12 @@ const make = Effect.gen(function* () {
     const instance = yield* instances.getInstance(id);
     const binding = instance?.auth?.credentialBinding;
     const individual = `instance:\0${id}`;
-    if (instance?.driverKind === "opencode") return { key: `opencode:\0${id}`, provider: cached };
-    if (!instance || !binding) return { key: individual, provider: cached };
+    if (!instance) return { key: individual, provider: cached };
+    const current = cached ?? (yield* instance.snapshot.getSnapshot);
+    if (instance.driverKind === "opencode") return { key: `opencode:\0${id}`, provider: current };
+    if (!binding) return { key: individual, provider: current };
     const shared = `binding:\0${instance.driverKind}\0${binding.owner}\0${instance.usageLimitKey ?? binding.key}`;
-    if (binding.owner === "t3")
-      return { key: shared, provider: cached ?? (yield* instance.snapshot.getSnapshot) };
+    if (binding.owner === "t3") return { key: shared, provider: current };
     // The driver can confirm a new login before registry enrichment finishes.
     const provider = yield* instance.snapshot.getSnapshot;
     const known = knownAccounts.get(instance);
@@ -486,9 +494,14 @@ const make = Effect.gen(function* () {
       sources.set(snapshot.instanceId, { key, provider: provider ?? snapshot });
     }
     const latest = new Map<string, UsageReport[]>();
-    for (const report of sources.values().flatMap(({ provider }) => usageReports(provider))) {
+    for (const report of sources
+      .values()
+      .flatMap(({ provider }) =>
+        provider.usageLimits?.displayOnly === true ? [] : usageReports(provider),
+      )) {
       const { key } = sources.get(report.instanceId)!;
       const { usageLimits } = report;
+      if (usageLimits?.displayOnly === true) continue;
       if (report.driver === "opencode" && usageLimits) {
         // A Console budget can cover several upstreams, or selected models on each.
         const pools = new Map<string, ServerProviderUsageWindow[]>();
@@ -573,7 +586,7 @@ const make = Effect.gen(function* () {
     // Recover the actual scope from the current login's named allowances.
     for (const provider of reports) {
       const { usageLimits } = provider;
-      if (!usageLimits) continue;
+      if (!usageLimits || usageLimits.displayOnly === true) continue;
       for (const window of usageLimits.windows) {
         if (window.usedPercent < 100 || modelResets.has(window.id)) continue;
         const budget = provider.driver === "opencode" && (window.modelIds || window.providerIds);
@@ -617,6 +630,13 @@ const make = Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           const { sources, latest } = yield* accountSnapshots(snapshots);
           movePending((id) => sources.get(id)?.key);
+          for (const source of sources.values()) {
+            // Display-only snapshots carry no quota evidence, but they do confirm
+            // the endpoint real failures on this source must be attributed to.
+            if (source.provider.usageLimits?.displayOnly !== true) continue;
+            const account = accounts.get(source.key);
+            if (account) updateLogin(account, source.provider);
+          }
           for (const [key, reports] of latest) {
             const account = accounts.get(key);
             if (!account) continue;
@@ -897,6 +917,7 @@ const make = Effect.gen(function* () {
       const current = latest.get(key);
       const account = accountFor(key);
       for (const report of current ?? []) updateLogin(account, report);
+      if (source.provider?.usageLimits?.displayOnly === true) updateLogin(account, source.provider);
       const auth = account.login?.auth ?? source.provider?.auth;
       const retryLogin = !restoring && item.status === "running" ? auth : undefined;
       const sessionCurrent = context?.isUsageLoginCurrent?.(retryLogin);

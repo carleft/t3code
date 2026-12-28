@@ -36,19 +36,27 @@ export function makeUsageLimits(input: {
   return { checkedAt: input.checkedAt, windows: sortWindows(input.windows) };
 }
 
+// A failed route read cannot confirm a switch back to the default endpoint.
+export const unconfirmedUsageRoutes = new WeakSet<ServerProviderUsageLimits>();
+
 export function makeUnavailableUsageLimits(input: {
   readonly checkedAt: string;
   readonly reason: "unsupported" | "probeFailed";
   readonly message?: string;
+  readonly displayOnly?: boolean | undefined;
+  readonly routeUnknown?: boolean;
 }): ServerProviderUsageLimits {
-  return {
+  const limits: ServerProviderUsageLimits = {
     checkedAt: input.checkedAt,
     windows: [],
+    ...(input.displayOnly ? { displayOnly: true } : {}),
     unavailable: {
       reason: input.reason,
       ...(input.message ? { message: input.message } : {}),
     },
   };
+  if (input.routeUnknown) unconfirmedUsageRoutes.add(limits);
+  return limits;
 }
 
 // A token tick advances the display timestamp for the whole snapshot. Keep
@@ -83,24 +91,45 @@ export function usageReports(provider: ServerProvider): UsageReport[] {
   if (!limits) return [provider];
   const probe = probes.get(limits.windows);
   if (probe === undefined) return [provider];
-  const reports: UsageReport[] = probe ? [{ ...provider, usageLimits: probe }] : [];
+  const displayOnly = limits.displayOnly === true;
+  // Only copy the probe when the marker must be added; workspaceUsage keys the original object.
+  const full =
+    probe && displayOnly && probe.displayOnly !== true
+      ? { ...probe, displayOnly: true as const }
+      : probe;
+  const reports: UsageReport[] = full ? [{ ...provider, usageLimits: full }] : [];
   for (const [checkedAt, windows] of Map.groupBy(
     planUsageWindows(provider.driver, limits.windows),
     (w) => updateTimes.get(w),
   )) {
     if (checkedAt && (!probe || checkedAt > probe.checkedAt))
-      reports.push({ ...provider, partial: true, usageLimits: { checkedAt, windows } });
+      reports.push({
+        ...provider,
+        partial: true,
+        usageLimits: {
+          checkedAt,
+          windows,
+          ...(displayOnly ? { displayOnly: true as const } : {}),
+        },
+      });
   }
   return reports;
 }
 
 export function applyUsageLimitsUpdate(input: {
   readonly previous: ServerProviderUsageLimits | undefined;
-  readonly update: ProviderUsageLimitsUpdate;
+  readonly update: ProviderUsageLimitsUpdate & { readonly displayOnly?: boolean | undefined };
   readonly checkedAt: string;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
   if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
+    return previous;
+  }
+  if (
+    update.displayOnly !== undefined &&
+    previous !== undefined &&
+    (previous.displayOnly === true) !== update.displayOnly
+  ) {
     return previous;
   }
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
@@ -127,15 +156,21 @@ export function applyUsageLimitsUpdate(input: {
   if (!changed && previous !== undefined) {
     return previous;
   }
-  const unavailable =
-    previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
   const limits = makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() });
+  const unavailable =
+    previous === undefined
+      ? { reason: "probeFailed" as const }
+      : previous.unavailable?.reason === "probeFailed" && limits.windows.length > 0
+        ? undefined
+        : previous.unavailable;
   const probe = previous && probes.get(previous.windows);
   probes.set(limits.windows, probe === undefined ? (previous ?? null) : probe);
+  const displayOnly = previous?.displayOnly === true || update.displayOnly === true;
   return {
     ...limits,
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
+    ...(displayOnly ? { displayOnly: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
   };
 }
@@ -176,12 +211,22 @@ export function resolveUsageLimitsAfterProbe(input: {
   }
   if (!published) return probed;
   const previous = probes.get(published.windows);
+  // A tick dates a window, not the route. Never apply a different route's policy to that window.
+  if (probed && published.displayOnly !== probed.displayOnly) {
+    const lastProbe = previous === undefined ? published : previous;
+    if (lastProbe && lastProbe.checkedAt > probed.checkedAt) return published;
+    if (!probed.unavailable) return probed;
+    if (published.displayOnly && probed.unavailable.reason === "probeFailed") return published;
+  }
   if (
     published.unavailable &&
     (published.unavailable.reason !== "probeFailed" || previous === undefined)
   )
     return probed;
-  if (probed?.unavailable?.reason === "probeFailed") return published;
+  if (probed?.unavailable?.reason === "probeFailed") {
+    // A confirmed local-magpie failure keeps the old windows for display only, never for decisions.
+    return probed.displayOnly ? { ...published, displayOnly: true } : published;
+  }
   if (
     probed &&
     !probed.unavailable &&

@@ -122,6 +122,7 @@ export function codexRateLimitsToLimits(input: {
     | undefined;
   readonly resetCredits?: CodexResetCreditsSummary | null | undefined;
   readonly checkedAt: string;
+  readonly displayOnly?: boolean | undefined;
 }): ServerProviderUsageLimits {
   const resetCredits = codexResetCreditsToContract(input.resetCredits);
   const windows = codexRateLimitsToWindows(input.rateLimitsByLimitId?.codex ?? input.snapshot);
@@ -130,6 +131,7 @@ export function codexRateLimitsToLimits(input: {
       checkedAt: input.checkedAt,
       windows,
     }),
+    ...(input.displayOnly ? { displayOnly: true } : {}),
     ...(resetCredits ? { resetCredits } : {}),
   };
 }

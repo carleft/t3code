@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { CodexSettings } from "@t3tools/contracts/settings";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -13,16 +14,23 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
+import type * as CodexClient from "effect-codex-app-server/client";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   applyPreferredCodexDefaultModel,
   checkCodexProviderStatus,
   codexCustomEndpoint,
+  codexQuotaIsDisplayOnly,
   codexRoutesSpendNativeQuota,
   codexSupportedRuntimeModes,
+  makeCodexAppServerHelper,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  probeCodexUsageLimits,
+  shouldRefreshCodexProviderOnInterval,
+  type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
@@ -40,6 +48,8 @@ function makeFakeCodexAppServers(sound = false) {
     loadSound: Deferred.makeUnsafe<Effect.Effect<void>>(),
     polled: Deferred.makeUnsafe<void>(),
     holdAccount: false,
+    holdConfig: false,
+    configRequested: Deferred.makeUnsafe<void>(),
     accountRequested: Deferred.makeUnsafe<void>(),
   };
   const spawner = ChildProcessSpawner.make((command) =>
@@ -105,6 +115,16 @@ function makeFakeCodexAppServers(sound = false) {
                   platformOs: "linux",
                   userAgent: "codex/0.0.0",
                 });
+              }
+              if (startupWork.holdConfig) {
+                if (frame.method === "account/read")
+                  return respond(frame.id, {
+                    account: { type: "chatgpt", email: "a@example.com", planType: "pro" },
+                    requiresOpenaiAuth: true,
+                  });
+                if (frame.method === "config/read")
+                  return Deferred.succeed(startupWork.configRequested, undefined);
+                if (frame.method === "configRequirements/read") return respond(frame.id, {});
               }
               if (frame.method === "account/read") {
                 return startupWork.holdAccount
@@ -277,6 +297,27 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
 );
 
+it.effect("a full Codex check retries an unanswered config read", () =>
+  Effect.gen(function* () {
+    const { spawner, startupWork } = makeFakeCodexAppServers();
+    startupWork.holdConfig = true;
+    const result = yield* checkCodexProviderStatus(defaultCodexSettings, undefined, {}).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(startupWork.configRequested);
+    yield* TestClock.adjust("4 seconds");
+    const snapshot = yield* Fiber.join(result);
+    assert.equal(snapshot.usageLimits?.unavailable?.reason, "probeFailed");
+    assert.isTrue(snapshot.auth.endpointUnknown);
+    assert.isTrue(shouldRefreshCodexProviderOnInterval(snapshot));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+    Effect.provideService(HostProcess.Platform, "linux"),
+  ),
+);
+
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({
     additionalSpeedTiers: [],
@@ -414,22 +455,332 @@ it("marks the most preferred available model as default", () => {
   );
 });
 
-it("reports native quota only for an OpenAI login on a native route", () => {
+it("reports native quota for official routes and strict local magpie routes", () => {
   const chatgpt = { type: "chatgpt", email: "a@example.com", planType: "pro" } as const;
+  const apiKey = { type: "apiKey" } as const;
+  const magpieUrl = "http://127.0.0.1:8317/backend-api/codex";
+  const magpieConfig = { openai_base_url: magpieUrl };
+  const magpieProvider = {
+    model_provider: "magpie",
+    model_providers: { magpie: { base_url: magpieUrl } },
+  };
   const hub = {
     model_provider: "hub",
     model_providers: { hub: { base_url: "https://hub.example.com/v1" } },
   };
-  const cases = [
+  const cases: ReadonlyArray<
+    readonly [
+      name: string,
+      account: typeof chatgpt | typeof apiKey | null,
+      requiresOpenaiAuth: boolean,
+      config: unknown,
+      expected: boolean,
+    ]
+  > = [
+    // Official routes keep their existing behavior.
     ["default route", chatgpt, true, {}, true],
-    ["openai base url", chatgpt, true, { openai_base_url: "https://chatgpt.com/x" }, true],
+    [
+      "official api base url",
+      chatgpt,
+      true,
+      { openai_base_url: "https://api.openai.com/v1" },
+      true,
+    ],
+    [
+      "official chatgpt base url",
+      chatgpt,
+      true,
+      { openai_base_url: "https://chatgpt.com/x" },
+      true,
+    ],
+    ["official route without account", null, true, {}, true],
     ["openai proxy url", chatgpt, true, { openai_base_url: "https://proxy.example.com" }, false],
     ["custom provider", chatgpt, true, hub, false],
     ["unknown provider id", chatgpt, true, { model_provider: "missing" }, false],
     ["unreadable config", chatgpt, true, null, false],
     ["login not required", chatgpt, false, {}, false],
-    ["api key", { type: "apiKey" }, true, {}, false],
-  ] as const;
+    ["api key", apiKey, true, {}, false],
+    // Local magpie routes.
+    ["magpie 127.0.0.1", chatgpt, true, magpieConfig, true],
+    [
+      "magpie localhost",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex" },
+      true,
+    ],
+    [
+      "magpie ipv6 loopback",
+      chatgpt,
+      true,
+      { openai_base_url: "http://[::1]:8317/backend-api/codex" },
+      true,
+    ],
+    [
+      "magpie trailing slash",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex/" },
+      true,
+    ],
+    [
+      "magpie https default port",
+      chatgpt,
+      true,
+      { openai_base_url: "https://127.0.0.1/backend-api/codex" },
+      true,
+    ],
+    [
+      "magpie uppercase host",
+      chatgpt,
+      true,
+      { openai_base_url: "http://LOCALHOST:8317/backend-api/codex" },
+      true,
+    ],
+    ["magpie selected provider", chatgpt, true, magpieProvider, true],
+    [
+      "magpie selected provider ignores official openai_base_url",
+      chatgpt,
+      true,
+      {
+        model_provider: "magpie",
+        openai_base_url: "https://api.openai.com/v1",
+        model_providers: { magpie: { base_url: magpieUrl } },
+      },
+      true,
+    ],
+    ["magpie api key", apiKey, true, magpieConfig, false],
+    ["magpie login not required", chatgpt, false, magpieConfig, false],
+    ["magpie without account", null, true, magpieConfig, false],
+    [
+      "magpie external proxy",
+      chatgpt,
+      true,
+      { openai_base_url: "http://proxy.example.com:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie other loopback",
+      chatgpt,
+      true,
+      { openai_base_url: "http://127.0.0.2:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie shorthand ipv4",
+      chatgpt,
+      true,
+      { openai_base_url: "http://127.1:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie integer ipv4",
+      chatgpt,
+      true,
+      { openai_base_url: "http://2130706433:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie mapped ipv6",
+      chatgpt,
+      true,
+      { openai_base_url: "http://[::ffff:127.0.0.1]:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie non-canonical ipv6",
+      chatgpt,
+      true,
+      { openai_base_url: "http://[0:0:0:0:0:0:0:1]:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie trailing dot host",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost.:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie subdomain",
+      chatgpt,
+      true,
+      { openai_base_url: "http://sub.localhost:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie path suffix",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex/v1" },
+      false,
+    ],
+    [
+      "magpie path prefix",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/v1/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie double trailing slash",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex//" },
+      false,
+    ],
+    [
+      "magpie dot segment",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/./codex" },
+      false,
+    ],
+    [
+      "magpie parent dot segment",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex/../codex" },
+      false,
+    ],
+    [
+      "magpie encoded slash",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api%2Fcodex" },
+      false,
+    ],
+    [
+      "magpie encoded trailing slash",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex%2F" },
+      false,
+    ],
+    [
+      "magpie path case",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/Backend-API/codex" },
+      false,
+    ],
+    [
+      "magpie query",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex?x=1" },
+      false,
+    ],
+    [
+      "magpie empty query",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex?" },
+      false,
+    ],
+    [
+      "magpie fragment",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex#x" },
+      false,
+    ],
+    [
+      "magpie empty fragment",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex#" },
+      false,
+    ],
+    [
+      "magpie credentials",
+      chatgpt,
+      true,
+      { openai_base_url: "http://user:secret@localhost:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie username",
+      chatgpt,
+      true,
+      { openai_base_url: "http://user@localhost:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie empty port",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie invalid port",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:99999/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie wrong scheme",
+      chatgpt,
+      true,
+      { openai_base_url: "ftp://localhost:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie backslash path",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost\\backend-api\\codex" },
+      false,
+    ],
+    [
+      "magpie leading whitespace",
+      chatgpt,
+      true,
+      { openai_base_url: " http://localhost:8317/backend-api/codex" },
+      false,
+    ],
+    [
+      "magpie trailing whitespace",
+      chatgpt,
+      true,
+      { openai_base_url: "http://localhost:8317/backend-api/codex " },
+      false,
+    ],
+    ["magpie missing path", chatgpt, true, { openai_base_url: "http://localhost:8317" }, false],
+    [
+      "magpie malformed base_url",
+      chatgpt,
+      true,
+      { model_provider: "magpie", model_providers: { magpie: { base_url: 123 } } },
+      false,
+    ],
+    [
+      "magpie unselected local provider",
+      chatgpt,
+      true,
+      {
+        model_provider: "other",
+        model_providers: {
+          other: { base_url: "https://hub.example.com/v1" },
+          magpie: { base_url: magpieUrl },
+        },
+      },
+      false,
+    ],
+    [
+      "magpie openai_base_url ignored by custom provider",
+      chatgpt,
+      true,
+      {
+        model_provider: "hub",
+        openai_base_url: magpieUrl,
+        model_providers: { hub: { base_url: "https://hub.example.com/v1" } },
+      },
+      false,
+    ],
+  ];
   for (const [name, account, requiresOpenaiAuth, config, expected] of cases) {
     assert.strictEqual(
       codexRoutesSpendNativeQuota({ account, requiresOpenaiAuth }, config),
@@ -437,15 +788,280 @@ it("reports native quota only for an OpenAI login on a native route", () => {
       name,
     );
   }
-  // The custom endpoint is what a usage-limit hub is matched against.
+});
+
+it("marks only local magpie ChatGPT quota as display-only", () => {
+  const chatgpt = { type: "chatgpt", email: "a@example.com", planType: "pro" } as const;
+  const magpieConfig = { openai_base_url: "http://127.0.0.1:8317/backend-api/codex" };
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly({ account: chatgpt, requiresOpenaiAuth: true }, magpieConfig),
+    true,
+  );
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly(
+      { account: chatgpt, requiresOpenaiAuth: true },
+      {
+        model_provider: "magpie",
+        model_providers: { magpie: { base_url: "http://localhost/backend-api/codex/" } },
+      },
+    ),
+    true,
+  );
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly({ account: chatgpt, requiresOpenaiAuth: true }, {}),
+    false,
+  );
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly(
+      { account: chatgpt, requiresOpenaiAuth: true },
+      { openai_base_url: "https://chatgpt.com/backend-api/codex" },
+    ),
+    false,
+  );
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly(
+      { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+      magpieConfig,
+    ),
+    false,
+  );
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly({ account: chatgpt, requiresOpenaiAuth: false }, magpieConfig),
+    false,
+  );
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly({ account: null, requiresOpenaiAuth: true }, magpieConfig),
+    false,
+  );
+  assert.strictEqual(
+    codexQuotaIsDisplayOnly(
+      { account: chatgpt, requiresOpenaiAuth: true },
+      { openai_base_url: "http://proxy.example.com/backend-api/codex" },
+    ),
+    false,
+  );
+});
+
+it("keeps the custom endpoint origin for local magpie routes and official routes", () => {
+  const hub = {
+    model_provider: "hub",
+    model_providers: { hub: { base_url: "https://hub.example.com/v1" } },
+  };
   assert.strictEqual(codexCustomEndpoint(hub), "https://hub.example.com");
   assert.strictEqual(
     codexCustomEndpoint({ openai_base_url: "http://127.0.0.1:8317/v1" }),
     "http://127.0.0.1:8317",
   );
+  assert.strictEqual(
+    codexCustomEndpoint({ openai_base_url: "http://127.0.0.1:8317/backend-api/codex" }),
+    "http://127.0.0.1:8317",
+  );
+  assert.strictEqual(
+    codexCustomEndpoint({ openai_base_url: "http://[::1]:8317/backend-api/codex" }),
+    "http://[::1]:8317",
+  );
+  assert.strictEqual(
+    codexCustomEndpoint({ openai_base_url: "https://localhost/backend-api/codex/" }),
+    "https://localhost",
+  );
+  assert.strictEqual(
+    codexCustomEndpoint({
+      model_provider: "magpie",
+      model_providers: { magpie: { base_url: "http://127.0.0.1:8317/backend-api/codex" } },
+    }),
+    "http://127.0.0.1:8317",
+  );
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
+  assert.strictEqual(
+    codexCustomEndpoint({ openai_base_url: "https://api.openai.com/v1" }),
+    undefined,
+  );
   assert.strictEqual(codexCustomEndpoint({}), undefined);
 });
+
+it.effect("maps local magpie full-probe quota as display-only and official quota as decisive", () =>
+  Effect.gen(function* () {
+    const chatgpt = { type: "chatgpt", email: "a@example.com", planType: "pro" } as const;
+    const snapshot = (displayOnlyUsage: boolean): CodexAppServerProviderSnapshot => ({
+      account: { account: chatgpt, requiresOpenaiAuth: true },
+      nativeUsage: true,
+      displayOnlyUsage,
+      rateLimits: {
+        snapshot: {
+          limitId: "codex",
+          planType: "pro",
+          primary: { usedPercent: 100, resetsAt: 1_784_000_000, windowDurationMins: 300 },
+        },
+        resetCredits: undefined,
+      },
+      version: "0.0.0",
+      models: [],
+      skills: [],
+    });
+    const check = (displayOnlyUsage: boolean) =>
+      Effect.scoped(
+        checkCodexProviderStatus(defaultCodexSettings, () =>
+          Effect.succeed(snapshot(displayOnlyUsage)),
+        ),
+      );
+
+    const magpie = yield* check(true);
+    assert.strictEqual(magpie.usageLimits?.displayOnly, true);
+    assert.deepStrictEqual(
+      magpie.usageLimits?.windows.map((window) => window.id),
+      ["primary"],
+    );
+
+    const official = yield* check(false);
+    assert.strictEqual(official.usageLimits?.displayOnly, undefined);
+    assert.deepStrictEqual(
+      official.usageLimits?.windows.map((window) => window.id),
+      ["primary"],
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "maps local magpie refresh quota as display-only and official refresh quota as decisive",
+  () =>
+    Effect.gen(function* () {
+      const chatgpt = { type: "chatgpt", email: "a@example.com", planType: "pro" } as const;
+      const rateLimitsResponse = {
+        rateLimits: {
+          limitId: "codex",
+          planType: "pro",
+          primary: { usedPercent: 12, resetsAt: 1_784_000_000, windowDurationMins: 300 },
+        },
+      };
+      const limitsOf = (
+        result:
+          | { readonly usageLimits: ServerProviderUsageLimits; readonly auth?: unknown }
+          | ServerProviderUsageLimits
+          | undefined,
+      ): ServerProviderUsageLimits | undefined =>
+        result === undefined ? undefined : "usageLimits" in result ? result.usageLimits : result;
+      const probe = (
+        account: typeof chatgpt | { type: "apiKey" },
+        config: unknown,
+        failRateLimits = false,
+      ) => {
+        const client = {
+          request: (method: string) => {
+            switch (method) {
+              case "account/read":
+                return Effect.succeed({ account, requiresOpenaiAuth: true });
+              case "config/read":
+                return Effect.succeed({ config, origins: {} });
+              case "account/rateLimits/read":
+                return failRateLimits
+                  ? Effect.fail(
+                      new CodexErrors.CodexAppServerRequestError({
+                        code: -1,
+                        errorMessage: "account/rateLimits/read timed out",
+                      }),
+                    )
+                  : Effect.succeed(rateLimitsResponse);
+              default:
+                return Effect.die(`Unexpected Codex method: ${method}`);
+            }
+          },
+        } as unknown as CodexClient.CodexAppServerClient["Service"];
+        const helper = {
+          withClient: (
+            _input: unknown,
+            use: (opened: {
+              client: CodexClient.CodexAppServerClient["Service"];
+            }) => Effect.Effect<unknown>,
+          ) => use({ client }),
+          invalidateAll: Effect.void,
+        } as unknown as Effect.Success<ReturnType<typeof makeCodexAppServerHelper>>;
+        return probeCodexUsageLimits({
+          helper,
+          codexSettings: defaultCodexSettings,
+          environment: {},
+        });
+      };
+
+      const magpie = yield* probe(chatgpt, {
+        openai_base_url: "http://127.0.0.1:8317/backend-api/codex",
+      });
+      assert.deepInclude(magpie && "auth" in magpie ? magpie.auth : {}, {
+        endpoint: "http://127.0.0.1:8317",
+      });
+      const magpieLimits = limitsOf(magpie);
+      assert.strictEqual(magpieLimits?.displayOnly, true);
+      assert.deepStrictEqual(
+        magpieLimits?.windows.map((window) => window.id),
+        ["primary"],
+      );
+
+      const official = yield* probe(chatgpt, { openai_base_url: "https://chatgpt.com/x" });
+      assert.deepInclude(official && "auth" in official ? official.auth : {}, { endpoint: null });
+      const officialLimits = limitsOf(official);
+      assert.strictEqual(officialLimits?.displayOnly, undefined);
+      assert.deepStrictEqual(
+        officialLimits?.windows.map((window) => window.id),
+        ["primary"],
+      );
+
+      const apiKey = yield* probe(
+        { type: "apiKey" },
+        { openai_base_url: "http://127.0.0.1:8317/backend-api/codex" },
+      );
+      const apiKeyLimits = limitsOf(apiKey);
+      assert.strictEqual(apiKeyLimits?.displayOnly, undefined);
+      assert.strictEqual(apiKeyLimits?.unavailable?.reason, "unsupported");
+
+      const magpieFailed = yield* probe(
+        chatgpt,
+        { openai_base_url: "http://127.0.0.1:8317/backend-api/codex" },
+        true,
+      );
+      const magpieFailedLimits = limitsOf(magpieFailed);
+      assert.strictEqual(magpieFailedLimits?.unavailable?.reason, "probeFailed");
+      assert.strictEqual(magpieFailedLimits?.displayOnly, true);
+
+      const officialFailed = yield* probe(
+        chatgpt,
+        { openai_base_url: "https://chatgpt.com/x" },
+        true,
+      );
+      const officialFailedLimits = limitsOf(officialFailed);
+      assert.strictEqual(officialFailedLimits?.unavailable?.reason, "probeFailed");
+      assert.strictEqual(officialFailedLimits?.displayOnly, undefined);
+    }),
+);
+
+it.effect(
+  "marks a failed local magpie full probe display-only and keeps official failures decisive",
+  () =>
+    Effect.gen(function* () {
+      const chatgpt = { type: "chatgpt", email: "a@example.com", planType: "pro" } as const;
+      const snapshot = (displayOnlyUsage: boolean): CodexAppServerProviderSnapshot => ({
+        account: { account: chatgpt, requiresOpenaiAuth: true },
+        nativeUsage: true,
+        displayOnlyUsage,
+        rateLimits: { failure: "account/rateLimits/read timed out" },
+        version: "0.0.0",
+        models: [],
+        skills: [],
+      });
+      const check = (displayOnlyUsage: boolean) =>
+        Effect.scoped(
+          checkCodexProviderStatus(defaultCodexSettings, () =>
+            Effect.succeed(snapshot(displayOnlyUsage)),
+          ),
+        );
+
+      const magpie = yield* check(true);
+      assert.strictEqual(magpie.usageLimits?.unavailable?.reason, "probeFailed");
+      assert.strictEqual(magpie.usageLimits?.displayOnly, true);
+
+      const official = yield* check(false);
+      assert.strictEqual(official.usageLimits?.unavailable?.reason, "probeFailed");
+      assert.strictEqual(official.usageLimits?.displayOnly, undefined);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it("offers only the modes whose sandbox Codex's managed requirements allow", () => {
   assert.deepStrictEqual(

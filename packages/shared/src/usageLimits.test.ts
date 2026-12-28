@@ -227,6 +227,25 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+  it("ignores display-only limits for exhaustion and new-thread fallback", () => {
+    const displayOnly = provider({
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [{ ...window, usedPercent: 100 }],
+        displayOnly: true,
+      },
+    });
+    expect(exhaustedUsageWindow(displayOnly, now)).toBeUndefined();
+    expect(exhaustedUsageWindow(displayOnly, now, selection.model)).toBeUndefined();
+    expect(
+      resolveNewThreadModelSelection({
+        defaultSelection: selection,
+        fallbackSelection: fallback,
+        providers: [displayOnly, available],
+        now,
+      }).selection,
+    ).toEqual(selection);
+  });
 });
 
 describe("pace", () => {

@@ -25,6 +25,7 @@ import {
   applyUsageLimitsUpdate,
   makeUsageLimits,
   resolveUsageLimitsAfterProbe,
+  unconfirmedUsageRoutes,
   usageProbeTime,
 } from "./usageLimits.ts";
 import type { ManagedServerProvider } from "./snapshot.ts";
@@ -34,6 +35,8 @@ interface ProviderSnapshotState {
   readonly enrichmentGeneration: number;
   // null preserves an explicitly cleared plan across probes and enrichment.
   readonly usageAuthLabel: string | null | undefined;
+  /** Usage refreshes can confirm a route while a slower health check is still running. */
+  readonly usageRouteCheckedAt?: string;
   readonly checked: boolean;
   // False while an explicit refresh holds publication for its one-shot enrichment.
   readonly published: boolean;
@@ -85,6 +88,8 @@ type UsageLimitsProbeResult =
         readonly email?: string | undefined;
         readonly workspaceId?: string | undefined;
         readonly label?: string | undefined;
+        /** null confirms the default route. Omission leaves the current endpoint alone. */
+        readonly endpoint?: string | null;
       };
     };
 
@@ -358,11 +363,25 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           const switchedAccount =
             differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
             differs(probedSnapshot.auth.workspaceId, previous.workspaceId);
-          const usageLimits = switchedAccount
-            ? probedSnapshot.usageLimits
-            : probedSnapshot.usageLimits === undefined &&
-                state.snapshot.usageLimits !== usageBeforeProbe
-              ? state.snapshot.usageLimits
+          const newerRoute =
+            state.usageRouteCheckedAt !== undefined &&
+            state.usageRouteCheckedAt > probedSnapshot.checkedAt;
+          const routeUnknown =
+            probedSnapshot.usageLimits !== undefined &&
+            unconfirmedUsageRoutes.has(probedSnapshot.usageLimits);
+          const leftDisplayOnlyRoute =
+            !routeUnknown &&
+            state.snapshot.usageLimits?.displayOnly &&
+            previous.endpoint !== probedSnapshot.auth.endpoint;
+          const keepUsage =
+            newerRoute ||
+            (!switchedAccount &&
+              probedSnapshot.usageLimits === undefined &&
+              state.snapshot.usageLimits !== usageBeforeProbe);
+          const usageLimits = keepUsage
+            ? state.snapshot.usageLimits
+            : switchedAccount || leftDisplayOnlyRoute
+              ? probedSnapshot.usageLimits
               : resolveUsageLimitsAfterProbe({
                   published: state.snapshot.usageLimits,
                   probed: probedSnapshot.usageLimits,
@@ -376,20 +395,19 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ? undefined
               : state.snapshot.auth.workspaceId;
           const usageAuthLabel =
-            !switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
+            newerRoute ||
+            (!switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt)
               ? state.usageAuthLabel
               : undefined;
-          const labeledProbe =
-            usageAuthLabel === undefined
-              ? probedSnapshot
-              : {
-                  ...probedSnapshot,
-                  auth: { ...probedSnapshot.auth, label: usageAuthLabel ?? undefined },
-                };
+          let auth = probedSnapshot.auth;
+          if (usageAuthLabel !== undefined) auth = { ...auth, label: usageAuthLabel ?? undefined };
+          if (workspaceId && !auth.workspaceId) auth = { ...auth, workspaceId };
+          if (newerRoute) auth = previous;
+          else if (routeUnknown && !switchedAccount && previous.endpoint) {
+            auth = { ...auth, endpoint: previous.endpoint };
+          }
           const usageSnapshot = withUsageLimits(
-            workspaceId && !probedSnapshot.auth.workspaceId
-              ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
-              : labeledProbe,
+            auth === probedSnapshot.auth ? probedSnapshot : { ...probedSnapshot, auth },
             usageLimits,
           );
           const next = input.enrichSnapshot
@@ -401,6 +419,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               snapshot: next,
               enrichmentGeneration: nextGeneration,
               usageAuthLabel,
+              ...(newerRoute ? { usageRouteCheckedAt: state.usageRouteCheckedAt } : {}),
               checked: true,
               published: !deferPublish,
             },
@@ -532,17 +551,24 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         differs(state.snapshot.auth.email?.toLowerCase(), before.auth.email?.toLowerCase()) ||
         differs(state.snapshot.auth.workspaceId, before.auth.workspaceId);
       if (concurrentSwitch) return [null, state] as const;
+      const endpoint = probedAuth?.endpoint;
+      if (endpoint !== undefined && probed.checkedAt < state.snapshot.checkedAt) {
+        return [null, state] as const;
+      }
+      const switchedRoute =
+        endpoint !== undefined && (endpoint ?? undefined) !== state.snapshot.auth.endpoint;
       const probedSwitched =
         probedAuth !== undefined &&
         (differs(probedAuth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
           differs(probedAuth.workspaceId, state.snapshot.auth.workspaceId));
-      const usageLimits = probedSwitched
-        ? probed
-        : resolveUsageLimitsAfterProbe({
-            published: state.snapshot.usageLimits,
-            probed,
-            retainedWorkspace: probedAuth?.workspaceId ? undefined : state.snapshot,
-          });
+      const usageLimits =
+        probedSwitched || (switchedRoute && state.snapshot.usageLimits?.displayOnly)
+          ? probed
+          : resolveUsageLimitsAfterProbe({
+              published: state.snapshot.usageLimits,
+              probed,
+              retainedWorkspace: probedAuth?.workspaceId ? undefined : state.snapshot,
+            });
       const baseAuth = state.snapshot.auth;
       let nextAuth = baseAuth;
       if (probedSwitched && probedAuth) {
@@ -570,6 +596,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           };
         }
       }
+      if (switchedRoute || (endpoint !== undefined && nextAuth.endpointUnknown)) {
+        const { endpointUnknown: _unknown, ...known } = nextAuth;
+        nextAuth = { ...known, endpoint: endpoint ?? undefined };
+      }
       const snapshot = withUsageLimits(
         nextAuth === baseAuth ? state.snapshot : { ...state.snapshot, auth: nextAuth },
         usageLimits,
@@ -584,12 +614,20 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       ) {
         return [null, state] as const;
       }
-      // Enrichment still running for the previous account must not republish its auth.
-      const enrichmentGeneration = state.enrichmentGeneration + (probedSwitched ? 1 : 0);
-      const published = state.published || probedSwitched;
+      // Enrichment for the previous login or route must not republish stale auth.
+      const invalidate = probedSwitched || switchedRoute;
+      const enrichmentGeneration = state.enrichmentGeneration + (invalidate ? 1 : 0);
+      const published = state.published || invalidate;
       return [
         published ? snapshot : null,
-        { ...state, snapshot, usageAuthLabel, enrichmentGeneration, published },
+        {
+          ...state,
+          snapshot,
+          usageAuthLabel,
+          enrichmentGeneration,
+          published,
+          ...(endpoint !== undefined ? { usageRouteCheckedAt: probed.checkedAt } : {}),
+        },
       ] as const;
     });
     if (next !== null) {

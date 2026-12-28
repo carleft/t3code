@@ -15,6 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
 import { makeManagedServerProvider } from "./managedProvider.ts";
+import { makeUnavailableUsageLimits } from "./usageLimits.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const fastModeCapabilities = createModelCapabilities({
@@ -785,6 +786,136 @@ describe("makeManagedServerProvider", () => {
           assert.deepStrictEqual(switched.usageLimits, switchedFailure);
           yield* (yield* Deferred.await(staleEnrichment))();
           assert.strictEqual((yield* provider.getSnapshot).auth.email, "b@example.com");
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect.each(["same login", "workspace change", "account change"] as const)(
+    "refreshUsage switches the endpoint and quota policy together (%s)",
+    (scenario) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const endpoint = "http://localhost:8317";
+          const windows = [
+            { id: "primary", kind: "session", label: "Session", usedPercent: 100 },
+          ] as const;
+          const previous = {
+            ...refreshedSnapshot.auth,
+            email: "a@example.com",
+            workspaceId: "A",
+            endpointUnknown: true,
+          };
+          const login = {
+            email: scenario === "account change" ? "b@example.com" : previous.email,
+            workspaceId: scenario === "same login" ? "A" : "B",
+            label: "Pro",
+          };
+          const magpie = {
+            auth: { endpoint, ...login },
+            usageLimits: {
+              checkedAt: "2026-04-10T00:01:00.000Z",
+              windows,
+              displayOnly: true as const,
+            },
+          };
+          const official = {
+            auth: { endpoint: null },
+            usageLimits: { checkedAt: "2026-04-10T00:02:00.000Z", windows: [] },
+          };
+          const results = [magpie, official];
+          const started = yield* Deferred.make<void>();
+          const finish = yield* Deferred.make<void>();
+          const enrichment = yield* Deferred.make<Effect.Effect<void>>();
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.die("unexpected maintenance"),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: () => false,
+            initialSnapshot: () => Effect.succeed({ ...refreshedSnapshot, auth: previous }),
+            checkProvider: Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(finish)),
+              Effect.as({
+                ...refreshedSnapshot,
+                auth: previous,
+                usageLimits: { checkedAt: refreshedSnapshot.checkedAt, windows: [] },
+              }),
+            ),
+            checkUsageLimits: Effect.sync(() => results.shift()),
+            enrichSnapshot: ({ snapshot, publishSnapshot }) =>
+              Deferred.succeed(enrichment, publishSnapshot(snapshot)),
+            refreshOnInterval: false,
+          });
+          yield* Deferred.await(started);
+          yield* provider.refreshUsage!();
+          yield* Deferred.succeed(finish, undefined);
+          const publishStale = yield* Deferred.await(enrichment);
+          const proxy = yield* provider.getSnapshot;
+          assert.deepStrictEqual(proxy.auth, { status: "authenticated", ...magpie.auth });
+          assert.deepStrictEqual(proxy.usageLimits, magpie.usageLimits);
+          yield* provider.refreshUsage!();
+          yield* publishStale;
+          const native = yield* provider.getSnapshot;
+          assert.isUndefined(native.auth.endpoint);
+          assert.deepStrictEqual(native.usageLimits, official.usageLimits);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
+    "an unconfirmed route keeps the previous login's display-only windows until recovery",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const endpoint = "http://localhost:8317";
+          const auth = { ...refreshedSnapshot.auth, email: "a@example.com", type: "chatgpt" };
+          const previous = {
+            ...refreshedSnapshot,
+            auth: { ...auth, endpoint, workspaceId: "A" },
+            usageLimits: {
+              checkedAt: refreshedSnapshot.checkedAt,
+              displayOnly: true as const,
+              windows: [
+                { id: "primary", kind: "session", label: "Session", usedPercent: 20 },
+              ] as const,
+            },
+          };
+          const timeout = {
+            ...refreshedSnapshotSecond,
+            auth,
+            status: "warning" as const,
+            usageLimits: makeUnavailableUsageLimits({
+              checkedAt: refreshedSnapshotSecond.checkedAt,
+              reason: "probeFailed",
+              routeUnknown: true,
+            }),
+          };
+          const native = {
+            ...refreshedSnapshotSecond,
+            auth,
+            usageLimits: makeUnavailableUsageLimits({
+              checkedAt: "2026-04-10T00:01:03.000Z",
+              reason: "probeFailed",
+            }),
+          };
+          const checks = [timeout, native];
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.die("unexpected maintenance"),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: () => false,
+            initialSnapshot: () => Effect.succeed(previous),
+            checkProvider: Effect.sync(() => checks.shift() ?? native),
+            refreshOnInterval: (snapshot) => snapshot.status === "warning",
+            refreshInterval: "1 minute",
+          });
+          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+          const retained = yield* provider.getSnapshot;
+          assert.deepStrictEqual(retained.auth, previous.auth);
+          assert.deepStrictEqual(retained.usageLimits, previous.usageLimits);
+          yield* TestClock.adjust("1 minute");
+          const switched = yield* provider.getSnapshot;
+          assert.isUndefined(switched.auth.endpoint);
+          assert.deepStrictEqual(switched.usageLimits, native.usageLimits);
         }),
       ).pipe(Effect.provide(layerAlwaysRunTest)),
   );

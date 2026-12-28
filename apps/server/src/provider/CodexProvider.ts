@@ -133,16 +133,48 @@ export function codexCustomEndpoint(config: unknown): string | undefined {
     : undefined;
 }
 
-// A stored login does not mean this provider's traffic spends that login's quota.
+const LOCAL_MAGPIE_AUTHORITY = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+
+export function isLocalMagpieQuotaRoute(config: unknown): boolean {
+  const baseUrl = codexRouteBaseUrl(config);
+  if (typeof baseUrl !== "string" || /\s/.test(baseUrl)) return false;
+  // Check the raw string so URL normalization cannot admit 127.1, integer IPv4,
+  // dot-segments, backslashes, or an empty port.
+  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]*)(\/[^?#]*)$/.exec(baseUrl);
+  if (match === null) return false;
+  const scheme = match[1]!.toLowerCase();
+  if (scheme !== "http" && scheme !== "https") return false;
+  if (!LOCAL_MAGPIE_AUTHORITY.test(match[2]!)) return false;
+  const path = match[3]!;
+  if (path !== "/backend-api/codex" && path !== "/backend-api/codex/") return false;
+  return URL.canParse(baseUrl);
+}
+
+// A local magpie proxy reports the ChatGPT login's quota, not what this route spends.
+export const codexQuotaIsDisplayOnly = (
+  account: CodexSchema.V2GetAccountResponse,
+  config: unknown,
+): boolean =>
+  account.requiresOpenaiAuth &&
+  account.account?.type === "chatgpt" &&
+  isLocalMagpieQuotaRoute(config);
+
+// A stored login does not mean this provider's traffic spends that login's quota: only native
+// routes and a local magpie proxy with a ChatGPT login report it. Reading that quota does not
+// prove every model on the route spends it, so local magpie reports are display-only.
 export const codexRoutesSpendNativeQuota = (
   account: CodexSchema.V2GetAccountResponse,
   config: unknown,
 ): boolean =>
-  account.requiresOpenaiAuth && account.account?.type !== "apiKey" && routesToNativeOpenai(config);
+  (account.requiresOpenaiAuth &&
+    account.account?.type !== "apiKey" &&
+    routesToNativeOpenai(config)) ||
+  codexQuotaIsDisplayOnly(account, config);
 
 const CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER = "2 seconds" as const;
 const CODEX_CATALOG_REFRESH_TIMEOUT_MS = 3_000;
 const CODEX_CONFIG_PROBE_TIMEOUT_MS = 3_000;
+const CODEX_CONFIG_FAILURE = "Codex did not answer the config request.";
 const CODEX_CATALOG_REFRESH_POLL = "100 millis" as const;
 const CODEX_CLIENT_NAME = "T3 Code";
 // Handshake plus account/models/skills requests can exceed the shared 10s probe budget.
@@ -165,6 +197,8 @@ export interface CodexAppServerProviderSnapshot {
   readonly endpoint?: string | undefined;
   readonly endpointUnknown?: boolean | undefined;
   readonly nativeUsage?: boolean;
+  readonly configUnavailable?: boolean;
+  readonly displayOnlyUsage?: boolean | undefined;
   readonly rateLimits?: CodexRateLimitsProbe;
   readonly version: string | undefined;
   readonly models: ReadonlyArray<ServerProviderModel> | undefined;
@@ -863,11 +897,15 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
       ).pipe(
         Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
         Effect.flatMap((config) => {
-          // Only a confirmed native route may probe or publish the login's quota.
+          // Only a confirmed native route or local magpie proxy may probe or publish the login's quota.
           const nativeUsage =
             !input.skipNativeUsage &&
             config !== undefined &&
             codexRoutesSpendNativeQuota(accountResponse, config.config);
+          const displayOnlyUsage =
+            nativeUsage &&
+            config !== undefined &&
+            codexQuotaIsDisplayOnly(accountResponse, config.config);
           const readUsage: Effect.Effect<CodexRateLimitsProbe | undefined> = nativeUsage
             ? readCodexRateLimits(client, deadlineMs)
             : Effect.undefined;
@@ -875,6 +913,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
             Effect.map((rateLimits) => ({
               config: config?.config,
               nativeUsage,
+              displayOnlyUsage,
               rateLimits,
             })),
           );
@@ -892,7 +931,12 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     ],
     { concurrency: "unbounded" },
   );
-  const [skillsResponse, models, { config, nativeUsage, rateLimits }, requirements] = discovery;
+  const [
+    skillsResponse,
+    models,
+    { config, nativeUsage, displayOnlyUsage, rateLimits },
+    requirements,
+  ] = discovery;
 
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
   return {
@@ -900,7 +944,9 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     endpoint: config ? codexCustomEndpoint(config) : undefined,
     // A config that could not be read cannot rule out a custom endpoint.
     endpointUnknown: config === undefined,
+    configUnavailable: config === undefined && !input.skipNativeUsage,
     nativeUsage,
+    displayOnlyUsage,
     ...(rateLimits ? { rateLimits } : {}),
     version,
     models,
@@ -1094,15 +1140,16 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
             usageLimits: makeUnavailableUsageLimits({
               checkedAt,
               reason: "probeFailed",
-              message: "Codex did not answer the config request.",
+              message: CODEX_CONFIG_FAILURE,
             }),
             ...(baseAuth ? { auth: baseAuth } : {}),
           };
         }
+        const auth = { ...baseAuth, endpoint: codexCustomEndpoint(configResponse.config) ?? null };
         if (!codexRoutesSpendNativeQuota(accountResponse, configResponse.config)) {
           return {
             usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" }),
-            ...(baseAuth ? { auth: baseAuth } : {}),
+            auth,
           };
         }
         const rateLimits = yield* readCodexRateLimits(client, deadlineMs);
@@ -1112,8 +1159,9 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
               checkedAt,
               reason: "probeFailed",
               message: rateLimits.failure,
+              displayOnly: codexQuotaIsDisplayOnly(accountResponse, configResponse.config),
             }),
-            ...(baseAuth ? { auth: baseAuth } : {}),
+            auth,
           };
         }
         const workspaceId = rateLimits.accountId?.trim() || undefined;
@@ -1124,9 +1172,10 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
             rateLimitsByLimitId: rateLimits.rateLimitsByLimitId,
             resetCredits: rateLimits.resetCredits,
             checkedAt,
+            displayOnly: codexQuotaIsDisplayOnly(accountResponse, configResponse.config),
           }),
           auth: {
-            ...(email ? { email } : {}),
+            ...auth,
             ...(workspaceId ? { workspaceId } : {}),
             ...(label ? { label } : {}),
           },
@@ -1383,12 +1432,15 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       );
   // Sign-in guidance still applies when Codex itself says it needs an OpenAI login.
   const usageLimits =
-    !snapshot.nativeUsage && !accountStatus.message
+    !snapshot.nativeUsage && !snapshot.configUnavailable && !accountStatus.message
       ? makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" })
       : snapshot.rateLimits === undefined || "failure" in snapshot.rateLimits
         ? makeUnavailableUsageLimits({
             checkedAt,
             reason: "probeFailed",
+            displayOnly: snapshot.displayOnlyUsage === true,
+            routeUnknown: snapshot.configUnavailable === true,
+            ...(snapshot.configUnavailable ? { message: CODEX_CONFIG_FAILURE } : {}),
             ...(accountStatus.message ? { message: accountStatus.message } : {}),
             ...(snapshot.rateLimits ? { message: snapshot.rateLimits.failure } : {}),
           })
@@ -1397,6 +1449,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
             rateLimitsByLimitId: snapshot.rateLimits.rateLimitsByLimitId,
             resetCredits: snapshot.rateLimits.resetCredits,
             checkedAt,
+            displayOnly: snapshot.displayOnlyUsage === true,
           });
 
   return buildServerProvider({
@@ -1416,7 +1469,10 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     probe: {
       installed: true,
       version: snapshot.version ?? null,
-      status: snapshot.models === undefined ? "warning" : accountStatus.status,
+      status:
+        snapshot.models === undefined || snapshot.configUnavailable
+          ? "warning"
+          : accountStatus.status,
       auth: {
         ...accountStatus.auth,
         ...(snapshot.endpoint ? { endpoint: snapshot.endpoint } : {}),
@@ -1424,9 +1480,11 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       },
       ...(accountStatus.message
         ? { message: accountStatus.message }
-        : snapshot.models === undefined
-          ? { message: "Codex did not return its model catalog in time." }
-          : {}),
+        : snapshot.configUnavailable
+          ? { message: CODEX_CONFIG_FAILURE }
+          : snapshot.models === undefined
+            ? { message: "Codex did not return its model catalog in time." }
+            : {}),
       ...(managedAuth ? {} : { usageLimits }),
     },
   });
@@ -1434,7 +1492,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
 
 // Each check starts a codex app-server whose startup work outlives the probe. Healthy and
 // signed-out instances update from turns, auth watches and explicit refreshes instead.
-export const shouldRefreshCodexProviderOnInterval = (snapshot: ServerProvider): boolean =>
+export const shouldRefreshCodexProviderOnInterval = (snapshot: ServerProviderDraft): boolean =>
   snapshot.auth.status !== "unauthenticated" &&
   (snapshot.status !== "ready" || snapshot.usageLimits?.unavailable?.reason === "probeFailed");
 

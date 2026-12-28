@@ -106,6 +106,49 @@ describe("codexRateLimitsToLimits", () => {
       },
     ]);
   });
+
+  it("marks display-only limits only when asked and keeps them out of exhaustion", () => {
+    const snapshot = {
+      limitId: "codex",
+      planType: "pro",
+      primary: { usedPercent: 100, resetsAt: 1_800_000_000, windowDurationMins: 300 },
+    };
+    const displayOnly = codexRateLimitsToLimits({ checkedAt, snapshot, displayOnly: true });
+    expect(displayOnly.displayOnly).toBe(true);
+    expect(displayOnly.windows).toHaveLength(1);
+    expect(codexRateLimitsToLimits({ checkedAt, snapshot }).displayOnly).toBeUndefined();
+    expect(
+      codexRateLimitsToLimits({ checkedAt, snapshot, displayOnly: false }).displayOnly,
+    ).toBeUndefined();
+
+    const provider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt,
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    expect(
+      exhaustedUsageWindow(
+        { ...provider, usageLimits: displayOnly },
+        Date.parse(checkedAt),
+        "gpt-6.1-sol",
+      ),
+    ).toBeUndefined();
+    expect(
+      exhaustedUsageWindow(
+        { ...provider, usageLimits: codexRateLimitsToLimits({ checkedAt, snapshot }) },
+        Date.parse(checkedAt),
+        "gpt-6.1-sol",
+      ),
+    ).toBeDefined();
+  });
 });
 
 describe("codexRateLimitsToUpdate", () => {
