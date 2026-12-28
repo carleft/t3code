@@ -1,0 +1,980 @@
+#!/usr/bin/python3
+"""Personal macOS release builder consuming verified custom/v* tags from origin."""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parent
+HOME = Path.home()
+ROOT = HOME / ".local/share/t3-custom"
+FORK_REPO = ROOT / "fork.git"
+T3 = HOME / ".t3"
+VERSIONS = T3 / "runtime/versions"
+BIN = HOME / ".local/bin/t3"
+BUILDS = ROOT / "builds"
+TOOLS = ROOT / "tools"
+CODESIGN_IDENTIFIER = "dev.local.t3-custom"
+FORK = "https://github.com/carleft/t3code"
+UPSTREAM = "https://github.com/pingdotgg/t3code"
+PLAIN = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+VERSION = PLAIN + r"(?:\+(?:custom|magpie)(?:\.[0-9]+)+)?"
+CUSTOM_TAG_RE = re.compile(rf"^custom/v({PLAIN})-(0|[1-9][0-9]*)$")
+T3_CONNECT_KEYS = (
+    "T3CODE_CLERK_PUBLISHABLE_KEY",
+    "T3CODE_CLERK_JWT_TEMPLATE",
+    "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+    "T3CODE_RELAY_URL",
+)
+PUBLIC_CONFIG_ENV_KEYS = (
+    "T3CODE_CLERK_PUBLISHABLE_KEY",
+    "VITE_CLERK_PUBLISHABLE_KEY",
+    "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY",
+    "T3CODE_CLERK_JWT_TEMPLATE",
+    "VITE_CLERK_JWT_TEMPLATE",
+    "EXPO_PUBLIC_CLERK_JWT_TEMPLATE",
+    "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+    "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
+    "T3CODE_RELAY_URL",
+    "VITE_T3CODE_RELAY_URL",
+    "T3CODE_MOBILE_OTLP_TRACES_URL",
+    "EXPO_PUBLIC_OTLP_TRACES_URL",
+    "T3CODE_MOBILE_OTLP_TRACES_DATASET",
+    "EXPO_PUBLIC_OTLP_TRACES_DATASET",
+    "T3CODE_MOBILE_OTLP_TRACES_TOKEN",
+    "EXPO_PUBLIC_OTLP_TRACES_TOKEN",
+    "T3CODE_RELAY_CLIENT_OTLP_TRACES_URL",
+    "VITE_RELAY_OTLP_TRACES_URL",
+    "T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET",
+    "VITE_RELAY_OTLP_TRACES_DATASET",
+    "T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN",
+    "VITE_RELAY_OTLP_TRACES_TOKEN",
+)
+
+
+def require(ok, why):
+    if not ok:
+        raise RuntimeError(why)
+
+
+def stable(value):
+    value = value.removeprefix("v")
+    require(re.fullmatch(PLAIN, value), "仅支持正式版号，例如 0.1.19")
+    return value
+
+
+def numbers(v):
+    return tuple(map(int, stable(v.split("+")[0]).split(".")))
+
+
+def version_sort_key(v):
+    parts = v.split("+")
+    base = numbers(parts[0])
+    rev = int(parts[1].split(".")[-1]) if len(parts) > 1 and parts[1].split(".")[-1].isdigit() else 0
+    return (base, rev)
+
+
+def validate(v):
+    require(isinstance(v, str) and re.fullmatch(VERSION, v), "无法识别版本，停止操作")
+    return v
+
+
+def run(*args, cwd=ROOT, env=None, capture=False, timeout=None):
+    r = subprocess.run(
+        args,
+        cwd=cwd,
+        env=env,
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+        timeout=timeout,
+    )
+    return r.stdout.strip() if capture else None
+
+
+def output(*args, **kw):
+    return run(*args, capture=True, **kw)
+
+
+def git(*args, cwd=FORK_REPO, **kw):
+    return output("git", "-c", "credential.helper=", *args, cwd=cwd, **kw)
+
+
+def curl(url, *args, timeout=180):
+    return output(
+        "/usr/bin/curl",
+        "-qfsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "2",
+        "--connect-timeout",
+        "12",
+        "--max-time",
+        str(timeout),
+        *args,
+        url,
+        timeout=timeout * 3 + 10,
+    )
+
+
+def latest_upstream():
+    data = curl(UPSTREAM + "/releases/latest", "-H", "Accept: application/json", timeout=10)
+    return stable(json.loads(data)["tag_name"])
+
+
+def list_custom_tags():
+    raw = git("ls-remote", "--tags", FORK + ".git", "refs/tags/custom/v*", cwd=ROOT, timeout=30)
+    by_tag = {}
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        sha, ref = line.split("\t", 1)
+        peeled = ref.endswith("^{}")
+        if peeled:
+            ref = ref[:-3]
+        tag = ref.removeprefix("refs/tags/")
+        match = CUSTOM_TAG_RE.fullmatch(tag)
+        if not match:
+            continue
+        # Prefer the peeled commit SHA for annotated tags.
+        if tag not in by_tag or peeled:
+            by_tag[tag] = (numbers(match[1]), int(match[2]), match[1], tag, sha)
+    return sorted(by_tag.values())
+
+
+def resolve_custom_tag(spec=None):
+    tags = list_custom_tags()
+    require(tags, "Fork 仓库还没有 custom/v* 标签，请先检查 GitHub Actions 同步状态")
+    if not spec or spec == "latest":
+        return tags[-1]
+    if spec.startswith("custom/"):
+        for item in tags:
+            if item[3] == spec:
+                return item
+        raise RuntimeError("找不到自定义标签 " + spec)
+    ver = stable(spec)
+    matching = [item for item in tags if item[2] == ver]
+    require(matching, "Fork 仓库尚未同步该正式版 " + ver + "，请检查 GitHub Actions / custom-sync Issue")
+    return matching[-1]
+
+
+def tag_to_version(ver, rev):
+    return f"{ver}+custom.{rev}"
+
+
+def download(base, name, sums, dest):
+    expected = next(
+        (
+            row.split()[0]
+            for row in curl(base + sums).splitlines()
+            if len(row.split()) == 2 and row.split()[1].lstrip("*") == name
+        ),
+        None,
+    )
+    require(expected, "发布文件没有校验记录 " + name)
+    curl(base + name, "-o", dest, timeout=600)
+    h = hashlib.sha256()
+    with dest.open("rb") as f:
+        for block in iter(lambda: f.read(1048576), b""):
+            h.update(block)
+    require(h.hexdigest() == expected.lower(), "下载校验失败 " + name)
+
+
+def atomic(path, data, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data.encode())
+        os.fchmod(f.fileno(), mode)
+    os.replace(f.name, path)
+
+
+def active():
+    state = T3 / "runtime/service-state.json"
+    if not state.exists():
+        return None
+    data = json.loads(state.read_text())
+    return validate(data["activeVersion"])
+
+
+def installed_tag(version):
+    marker = VERSIONS / version / ".custom-tag"
+    return marker.read_text().strip() if marker.is_file() else None
+
+
+def ready(folder, v):
+    marker = folder / ".install-complete"
+    return (
+        not folder.is_symlink()
+        and marker.is_file()
+        and marker.read_text().strip() == v
+        and os.access(folder / "t3", os.X_OK)
+        and (folder / "client/index.html").is_file()
+        and (folder / "node_modules").is_dir()
+        and (folder / "resource-monitor").is_dir()
+    )
+
+
+def launcher_protocol(tree):
+    proto_file = tree / "apps/server/src/cloud/serviceProtocol.ts"
+    if proto_file.is_file():
+        match = re.search(r"SERVICE_LAUNCHER_PROTOCOL\s*=\s*(\d+)", proto_file.read_text())
+        if match:
+            return match[1]
+    return "4"
+
+
+def write_connect_env(tree):
+    env_example = tree / ".env.example"
+    require(env_example.is_file(), "上游缺少 .env.example，无法启用 T3 Connect")
+    values = {}
+    for raw in env_example.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        if k in T3_CONNECT_KEYS:
+            values[k] = v.strip()
+    missing = [k for k in T3_CONNECT_KEYS if not values.get(k)]
+    require(not missing, ".env.example 缺少 T3 Connect 配置项: " + ", ".join(missing))
+    content = "".join(f"{k}={values[k]}\n" for k in T3_CONNECT_KEYS)
+    atomic(tree / ".env", content, 0o600)
+    return values
+
+
+def verify(folder, v, protocol="4"):
+    require(ready(folder, v), "安装目录不完整 " + str(folder))
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        env = dict(os.environ, T3CODE_HOME=tmp)
+        exe = folder / "t3"
+        require(output(exe, "--version", env=env, timeout=30) == "t3 v" + v, "版本不匹配")
+        pre = json.loads(
+            output(
+                exe,
+                "__service-preflight",
+                "--database-path",
+                Path(tmp) / "empty.sqlite",
+                "--launcher-protocol",
+                protocol,
+                env=env,
+                timeout=180,
+            )
+        )
+        require(pre.get("status") == "ready" and pre.get("version") == v, "启动预检失败")
+    return folder
+
+
+def official(v):
+    stable(v)
+    for base in (VERSIONS, BUILDS):
+        if ready(base / v, v):
+            return verify(base / v, v)
+    print("下载官方运行包", v)
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        root = Path(temp)
+        archive = root / "t3.tar.gz"
+        download(
+            UPSTREAM + "/releases/download/v" + v + "/",
+            "t3-" + v + "-darwin-arm64.tar.gz",
+            "SHA256SUMS",
+            archive,
+        )
+        target = root / "runtime"
+        target.mkdir()
+        run("tar", "-xzf", archive, "-C", target, "--strip-components=1")
+        (target / ".install-complete").write_text(v + "\n")
+        verify(target, v).rename(BUILDS / v)
+    return BUILDS / v
+
+
+def copy_tree(src, dst):
+    # APFS clones keep rollback snapshots independent even when T3 prunes its own cache.
+    run("/bin/cp", "-cR", src, dst)
+
+
+def ensure_fork_repo():
+    if not FORK_REPO.exists():
+        run("git", "init", "--bare", "--quiet", FORK_REPO)
+
+
+@contextlib.contextmanager
+def checkout_tag(tag, expected_sha):
+    ensure_fork_repo()
+    ref = "refs/tags/" + tag
+    current = ""
+    with contextlib.suppress(subprocess.CalledProcessError):
+        current = git("rev-parse", ref + "^{commit}")
+    if current != expected_sha:
+        git(
+            "fetch",
+            "--force",
+            "--depth=1",
+            "--no-tags",
+            "--no-write-fetch-head",
+            FORK + ".git",
+            f"{ref}:{ref}",
+            timeout=600,
+        )
+        current = git("rev-parse", ref + "^{commit}")
+    require(
+        current == expected_sha,
+        f"标签 {tag} 在抓取期间发生变化（期望 {expected_sha[:10]}，实际 {current[:10]}），请重试",
+    )
+    with tempfile.TemporaryDirectory(prefix=".t3-custom-", dir=ROOT) as tmp:
+        tree = Path(tmp) / "source"
+        try:
+            git("worktree", "add", "--quiet", "--detach", tree, expected_sha)
+            yield tree
+        finally:
+            if (tree / ".git").is_file():
+                git("worktree", "remove", "--force", tree)
+
+
+@contextlib.contextmanager
+def checkout_local(repo_path):
+    repo = Path(repo_path).expanduser().resolve()
+    require((repo / ".git").exists(), "不是有效的 Git 仓库: " + str(repo))
+    require(
+        not git("status", "--porcelain", "--untracked-files=no", cwd=repo),
+        "本地仓库有未提交改动，请先提交再运行 --from",
+    )
+    head_sha = git("rev-parse", "HEAD", cwd=repo)
+    raw_tag = git(
+        "describe",
+        "--tags",
+        "--abbrev=0",
+        "--match",
+        "v[0-9]*.[0-9]*.[0-9]*",
+        "--exclude",
+        "*-*",
+        cwd=repo,
+    )
+    ver = stable(raw_tag)
+    with tempfile.TemporaryDirectory(prefix=".t3-custom-", dir=ROOT) as tmp:
+        tree = Path(tmp) / "source"
+        try:
+            git("worktree", "add", "--quiet", "--detach", tree, head_sha, cwd=repo)
+            yield tree, ver, head_sha, repo, raw_tag
+        finally:
+            if (tree / ".git").is_file():
+                git("worktree", "remove", "--force", tree, cwd=repo)
+
+
+def toolchain(tree, tmp):
+    spec = json.loads((tree / "package.json").read_text())
+    version = stable(spec["engines"]["node"])
+    node = TOOLS / ("node-" + version) / "bin/node"
+    cached = HOME / ("Library/Caches/tsdown/node/v" + version + "/darwin-arm64/node")
+    if not node.exists() and cached.exists():
+        node = cached
+    if not node.exists():
+        stem = "node-v" + version + "-darwin-arm64"
+        download(
+            "https://nodejs.org/dist/v" + version + "/",
+            stem + ".tar.gz",
+            "SHASUMS256.txt",
+            tmp / "node.tar.gz",
+        )
+        run("tar", "-xzf", tmp / "node.tar.gz", "-C", tmp, stem + "/bin/node")
+        (tmp / stem).rename(node.parent.parent)
+    require(output(node, "--version") == "v" + version, "Node 版本异常")
+    pm = spec["packageManager"].split("+")[0]
+    require(pm.startswith("pnpm@"), "上游已更换包管理器")
+    pnpm = stable(pm[5:])
+    entry = HOME / ("Library/pnpm/.tools/pnpm/" + pnpm + "/node_modules/pnpm/bin/pnpm.mjs")
+    env = dict(os.environ, T3CODE_HOME=str(tmp / "test-home"), CI="1")
+    env["PATH"] = os.pathsep.join(map(str, [node.parent, tmp, tree / "node_modules/.bin", env["PATH"]]))
+    for k in ("VITE_HTTP_URL", "VITE_WS_URL", "T3CODE_CLI_PATH", "T3_SERVICE_LAUNCHER_CONTEXT"):
+        env.pop(k, None)
+    if not entry.exists():
+        prefix = TOOLS / ("pnpm-" + pnpm)
+        entry = prefix / "node_modules/pnpm/bin/pnpm.mjs"
+        if not entry.exists():
+            run("npm", "install", "--ignore-scripts", "--prefix", prefix, pm, env=env)
+    atomic(tmp / "pnpm", "#!/bin/sh\nexec node " + shlex.quote(str(entry)) + ' "$@"\n', 0o700)
+    require(output(tmp / "pnpm", "--version", cwd=tree, env=env) == pnpm, "pnpm 版本异常")
+    if not shutil.which("vp", path=env["PATH"]):
+        match = re.search(r"(?m)^  vite-plus: ([0-9.]+)$", (tree / "pnpm-workspace.yaml").read_text())
+        require(match, "找不到 Vite+ 版本")
+        prefix = TOOLS / ("vp-" + stable(match[1]))
+        if not (prefix / "node_modules/.bin/vp").exists():
+            run(
+                "npm",
+                "install",
+                "--ignore-scripts",
+                "--prefix",
+                prefix,
+                "vite-plus@" + match[1],
+                env=env,
+            )
+        env["PATH"] += os.pathsep + str(prefix / "node_modules/.bin")
+    return env
+
+
+def signing_identities():
+    rows = output("/usr/bin/security", "find-identity", "-v", "-p", "codesigning").splitlines()
+    return [match.group(1) for row in rows if (match := re.search(r'"([^"]+)"', row))]
+
+
+def codesign_identity():
+    configured = os.environ.get("T3_CUSTOM_CODESIGN_IDENTITY", "").strip()
+    if not configured:
+        path = ROOT / "codesign-identity"
+        if path.is_file():
+            configured = path.read_text().strip()
+    if configured:
+        return configured
+    available = [name for name in signing_identities() if name.startswith("Apple Development: ")]
+    require(
+        len(available) == 1,
+        "需要唯一的 Apple Development 签名身份；请设置 T3_CUSTOM_CODESIGN_IDENTITY 或写入 "
+        + str(ROOT / "codesign-identity")
+        + ("，当前候选: " + "、".join(available) if available else "，当前没有可用身份"),
+    )
+    return available[0]
+
+
+def sign(binary):
+    identity = codesign_identity()
+    require(identity in signing_identities(), "找不到签名身份 " + identity)
+    run(
+        "/usr/bin/codesign",
+        "--force",
+        "--sign",
+        identity,
+        "--identifier",
+        CODESIGN_IDENTIFIER,
+        binary,
+    )
+    run("/usr/bin/codesign", "--verify", "--strict", binary)
+    requirement = output("/usr/bin/codesign", "-d", "-r", "-", binary)
+    require("cdhash" not in requirement, "签名仍依赖 cdhash，重新构建会使辅助功能授权失效")
+    print("已签名", CODESIGN_IDENTIFIER, identity)
+
+
+def build_digest(commit_sha):
+    h = hashlib.sha256()
+    h.update(commit_sha.encode())
+    h.update(hashlib.sha256(Path(__file__).read_bytes()).digest())
+    h.update(hashlib.sha256(codesign_identity().encode()).digest())
+    return h.hexdigest()
+
+
+def find_reusable_build(ver, digest, expected_tag=None):
+    existing = sorted(
+        (p for p in BUILDS.glob(ver + "+custom.*") if re.fullmatch(VERSION, p.name)),
+        key=lambda p: version_sort_key(p.name),
+        reverse=True,
+    )
+    for p in existing:
+        marker = p / ".custom-input"
+        if not (marker.is_file() and marker.read_text().strip() == digest and ready(p, p.name)):
+            continue
+        if expected_tag is not None:
+            tag_marker = p / ".custom-tag"
+            if not tag_marker.is_file() or tag_marker.read_text().strip() != expected_tag:
+                continue
+        return p
+    return None
+
+
+def next_version(ver, preferred_rev=None):
+    i = 0 if preferred_rev is None else preferred_rev
+    while any((base / f"{ver}+custom.{i}").exists() for base in (BUILDS, VERSIONS)):
+        i += 1
+    return f"{ver}+custom.{i}"
+
+
+def run_local_checks(tree, env, base_tag=None):
+    changed = []
+    if base_tag:
+        raw = git(
+            "diff",
+            "--name-only",
+            "--diff-filter=ACMR",
+            f"refs/tags/{base_tag}..HEAD",
+            "--",
+            ".",
+            ":(exclude)custom/",
+            ":(exclude).github/workflows/sync-custom.yml",
+            cwd=tree,
+        )
+        changed = [x for x in raw.splitlines() if (tree / x).is_file()]
+    if changed:
+        print("执行 effect-tsgo vp check", len(changed), "个文件")
+        run("effect-tsgo", "vp", "check", "--no-error-on-unmatched-pattern", *changed, cwd=tree, env=env)
+    tests_file = tree / "custom/tests.txt"
+    listed = tests_file.read_text().splitlines() if tests_file.is_file() else []
+    missing = [t for t in listed if t and not (tree / t).is_file()]
+    require(not missing, "custom/tests.txt 中的测试文件缺失: " + ", ".join(missing))
+    tests = sorted(
+        t
+        for t in set(listed + [x for x in changed if x.endswith((".test.ts", ".test.tsx"))])
+        if t and (tree / t).is_file()
+    )
+    if tests:
+        print("执行 vp test run", len(tests), "个测试文件")
+        run("vp", "test", "run", *tests, cwd=tree, env=env)
+
+
+def build_from_tree(tree, ver, version, digest, tag_label, env_check=False, base_tag=None):
+    with tempfile.TemporaryDirectory(dir=ROOT) as scratch:
+        tmp = Path(scratch)
+        env = toolchain(tree, tmp)
+
+        def step(*args, cwd=tree):
+            print("执行", *args[:3])
+            run(*args, cwd=cwd, env=env)
+
+        step("vp", "i", "--frozen-lockfile", "--prefer-offline")
+        local_bin = tree / "node_modules/.bin"
+        require((local_bin / "vp").is_file(), "没有找到当前版本的 vp")
+        env["PATH"] = str(local_bin) + os.pathsep + env["PATH"]
+        if env_check:
+            run_local_checks(tree, env, base_tag=base_tag)
+        connect_env = write_connect_env(tree)
+        for key in PUBLIC_CONFIG_ENV_KEYS:
+            env.pop(key, None)
+        env.update(connect_env)
+        env["APP_VERSION"] = version
+        step("node", "--run", "build", cwd=tree / "apps/web")
+        step("node", "apps/server/scripts/cli.ts", "build-exe")
+        source = official(ver)
+        stage = tmp / "runtime"
+        copy_tree(source, stage)
+        old_client = stage / "client"
+        if old_client.exists():
+            shutil.rmtree(old_client)
+        old_bin = stage / "t3"
+        if old_bin.exists():
+            old_bin.unlink()
+        copy_tree(tree / "apps/web/dist", old_client)
+        for path in old_client.rglob("*.map"):
+            path.unlink()
+        shutil.copy2(tree / "apps/server/dist-exe/t3", old_bin)
+        sign(old_bin)
+        (stage / ".install-complete").write_text(version + "\n")
+        (stage / ".custom-input").write_text(digest + "\n")
+        (stage / ".custom-tag").write_text(tag_label + "\n")
+        protocol = launcher_protocol(tree)
+        verify(stage, version, protocol).rename(BUILDS / version)
+    print("已通过预检", version, f"({tag_label})")
+    return BUILDS / version
+
+
+def prepare(spec=None, from_repo=None, do_verify=False):
+    if from_repo:
+        with checkout_local(from_repo) as (tree, ver, commit_sha, repo, base_tag):
+            digest = build_digest(commit_sha)
+            reused = find_reusable_build(ver, digest)
+            if reused and not do_verify:
+                print("复用已验证构建", reused.name)
+                return verify(reused, reused.name, launcher_protocol(tree))
+            version = next_version(ver)
+            print("从本地仓库构建", version, "基线", base_tag, "提交", commit_sha[:10])
+            return build_from_tree(
+                tree,
+                ver,
+                version,
+                digest,
+                "local:" + commit_sha[:10],
+                env_check=True,
+                base_tag=base_tag,
+            )
+
+    _, rev, ver, tag, commit_sha = resolve_custom_tag(spec)
+    digest = build_digest(commit_sha)
+    reused = find_reusable_build(ver, digest, expected_tag=tag)
+    if reused and not do_verify:
+        print("复用已验证构建", reused.name, f"({tag})")
+        return verify(reused, reused.name)
+    version = next_version(ver, preferred_rev=rev)
+    if version != tag_to_version(ver, rev):
+        print(f"提示: {tag_to_version(ver, rev)} 已存在且输入不同，改用 {version}")
+    print("构建", version, "来源标签", tag, "提交", commit_sha[:10])
+    with checkout_tag(tag, commit_sha) as tree:
+        if do_verify:
+            ensure_fork_repo()
+            upstream_ref = "refs/tags/v" + ver
+            git(
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                UPSTREAM + ".git",
+                f"{upstream_ref}:{upstream_ref}",
+                cwd=tree,
+                timeout=600,
+            )
+        return build_from_tree(
+            tree,
+            ver,
+            version,
+            digest,
+            tag,
+            env_check=do_verify,
+            base_tag=("v" + ver) if do_verify else None,
+        )
+
+
+def snapshot(source):
+    v = validate(source.name)
+    saved = BUILDS / v
+    if not saved.exists():
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            folder = Path(temp) / v
+            copy_tree(verify(source, v), folder)
+            verify(folder, v).rename(saved)
+    return verify(saved, v)
+
+
+def publish(source):
+    v = validate(source.name)
+    dest = VERSIONS / v
+    if not dest.exists():
+        with tempfile.TemporaryDirectory(dir=VERSIONS, prefix=".staging-custom-") as tmp:
+            folder = Path(tmp) / v
+            copy_tree(source, folder)
+            verify(folder, v).rename(dest)
+    verify(dest, v)
+    if (source / ".custom-input").exists():
+        require(
+            (dest / ".custom-input").read_bytes() == (source / ".custom-input").read_bytes(),
+            "运行目录已有同版本的其他构建",
+        )
+    return dest / "t3"
+
+
+def serving(v):
+    try:
+        launch = output(
+            "/bin/launchctl",
+            "print",
+            "gui/" + str(os.getuid()) + "/com.t3tools.t3code.service",
+            timeout=8,
+        )
+        pid = re.search(r"(?m)^\s*pid = (\d+)$", launch)
+        if pid:
+            for row in output("/bin/ps", "-axo", "pid=,ppid=,comm=", timeout=8).splitlines():
+                fields = row.split(None, 2)
+                if len(fields) == 3 and fields[1] == pid[1] and fields[2] == str(VERSIONS / v / "t3"):
+                    return (
+                        output(
+                            "/usr/sbin/lsof",
+                            "-nP",
+                            "-a",
+                            "-p",
+                            fields[0],
+                            "-iTCP",
+                            "-sTCP:LISTEN",
+                            "-t",
+                            timeout=8,
+                        )
+                        == fields[0]
+                    )
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return False
+
+
+def previous():
+    record = ROOT / "history/previous"
+    if not record.exists() or not active():
+        return None
+    state = json.loads(record.read_text())
+    if state["to"] != active():
+        return None
+    return validate(state["from"])
+
+
+def cli_env():
+    return dict(os.environ, T3CODE_HOME=str(T3), T3CODE_INSTALL_BIN_DIR=str(BIN.parent))
+
+
+def cli_version():
+    if not BIN.exists():
+        return "未安装"
+    return output(BIN, "--version", env=cli_env(), timeout=20).removeprefix("t3 v")
+
+
+def activate(source, old, rollback=False):
+    v = validate(source.name)
+    require(old == active(), "构建期间服务版本已变更，请重新检查状态")
+    require(not old or rollback or numbers(v) >= numbers(old), "降级请使用 rollback")
+    if old and old != v:
+        snapshot(VERSIONS / old)
+    VERSIONS.mkdir(parents=True, exist_ok=True)
+    exe = publish(source)
+    env = cli_env()
+    if old is None:
+        require(active() is None, "服务已由其他程序安装")
+        run(exe, "service", "install", env=env)
+    elif old != v:
+        require(active() == old, "服务版本已变更，请重新检查状态")
+        record = ROOT / "history/previous"
+        before = record.read_text() if record.exists() else None
+        atomic(record, json.dumps({"from": old, "to": v}))
+        print("切换并重启服务", old, "→", v)
+        try:
+            run(exe, "service", "install", *(["--allow-downgrade"] if rollback else []), env=env)
+        finally:
+            if active() == old:
+                if before is None:
+                    record.unlink()
+                else:
+                    atomic(record, before)
+    elif not serving(v):
+        run(exe, "service", "restart", env=env)
+    deadline = time.monotonic() + 90
+    while active() != v or not serving(v):
+        require(
+            time.monotonic() < deadline,
+            "尚未确认新服务在监听，检查 t3-custom status 和服务日志，需要时执行 rollback",
+        )
+        time.sleep(1)
+    status_out = output(exe, "service", "status", env=env, timeout=30)
+    require("installed · t3@" + v in status_out and active() == v, "服务状态异常，请检查 t3-custom status")
+    if cli_version() != v:
+        run(exe, "install", env=env, timeout=60)
+    require(cli_version() == v and active() == v and serving(v), "CLI 和服务尚未同步")
+    print("CLI 和服务已就绪", v)
+
+
+def status():
+    current = active()
+    prev = previous()
+    print("CLI         ", cli_version())
+    print(
+        "Service     ",
+        current or "未安装",
+        ("运行中" if serving(current) else "未确认监听") if current else "",
+    )
+    if current and (cur_tag := installed_tag(current)):
+        print("当前标签    ", cur_tag)
+    print("可回滚      ", prev or "暂无切换记录")
+    built = sorted(
+        (p.name for p in BUILDS.glob("*+custom.*") if ready(p, p.name)),
+        key=version_sort_key,
+    )
+    print("已构建      ", ", ".join(built) or "无")
+    latest_tag_info = None
+    try:
+        latest_tag_info = list_custom_tags()[-1]
+        _, rev, ver, tag, _ = latest_tag_info
+        hint = ""
+        if not current or installed_tag(current) != tag:
+            if not current or numbers(ver) >= numbers(current):
+                hint = f" (可运行 t3-custom update 升级到 {ver}+custom.{rev})"
+        print("Fork 最新   ", f"{tag} → {ver}+custom.{rev}{hint}")
+    except (OSError, IndexError, ValueError, RuntimeError, subprocess.SubprocessError):
+        print("Fork 最新   ", "无法查询 custom/v* 标签")
+    try:
+        recent = latest_upstream()
+        note = ""
+        if latest_tag_info and numbers(recent) > numbers(latest_tag_info[2]):
+            note = " (上游有新版尚未同步，请检查 GitHub Actions / custom-sync Issue)"
+        elif not latest_tag_info and (not current or numbers(recent) > numbers(current)):
+            note = " 可更新"
+        print("官方稳定版  ", f"{recent}{note}")
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
+        print("官方稳定版  ", "无法查询官方稳定版")
+
+
+def service_installed():
+    result = subprocess.run(
+        ["/bin/launchctl", "print", "gui/" + str(os.getuid()) + "/com.t3tools.t3code.service"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=8,
+    )
+    return result.returncode == 0
+
+
+def gc(dry_run=False):
+    current = active()
+    prev = previous()
+    keep = set()
+    for v in (current, prev):
+        if v:
+            keep.add(v)
+            keep.add(v.split("+")[0])
+    custom_builds = sorted(
+        (p for p in BUILDS.iterdir() if p.is_dir() and "+custom." in p.name and re.fullmatch(VERSION, p.name)),
+        key=lambda p: version_sort_key(p.name),
+        reverse=True,
+    )
+    for p in custom_builds[:2]:
+        keep.add(p.name)
+        keep.add(p.name.split("+")[0])
+    removed = []
+    kept = []
+    skipped = []
+    for p in sorted(BUILDS.iterdir()):
+        if not p.is_dir() or p.is_symlink():
+            continue
+        if p.name in keep:
+            kept.append(p.name)
+        elif re.fullmatch(VERSION, p.name) and (p / ".install-complete").is_file():
+            removed.append(p)
+        else:
+            skipped.append(p.name)
+    print("保留:", ", ".join(kept) or "无")
+    if skipped:
+        print("跳过未知目录:", ", ".join(skipped))
+    if not removed:
+        print("没有可清理的旧构建")
+        return
+    for p in removed:
+        if dry_run:
+            print("[dry-run] 将删除", p.name)
+        else:
+            shutil.rmtree(p)
+            print("已删除", p.name)
+
+
+def install():
+    dst = ROOT / "installed"
+    dst.mkdir(parents=True, exist_ok=True)
+    tool = dst / "t3-custom"
+    link = BIN.parent / "t3-custom"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    require(
+        not os.path.lexists(link) or (link.is_symlink() and link.resolve() == tool),
+        "已有其他 t3-custom 命令，未覆盖",
+    )
+    atomic(tool, Path(__file__).read_text(), 0o700)
+    if not link.is_symlink():
+        link.symlink_to(tool)
+    print("已安装", link)
+    if not shutil.which("t3-custom"):
+        print("将 ~/.local/bin 加到 PATH，或使用 ~/.local/bin/t3-custom")
+
+
+def self_update(spec=None):
+    _, _, _, tag, commit_sha = resolve_custom_tag(spec)
+    with checkout_tag(tag, commit_sha) as tree:
+        candidate = tree / "custom/t3-custom"
+        require(candidate.is_file(), f"标签 {tag} 中缺少 custom/t3-custom")
+        run(sys.executable, "-m", "py_compile", str(candidate))
+        dst = ROOT / "installed"
+        dst.mkdir(parents=True, exist_ok=True)
+        tool = dst / "t3-custom"
+        atomic(tool, candidate.read_text(), 0o700)
+    print("已从", tag, "更新 t3-custom")
+
+
+def uninstall(old):
+    cli_ver = cli_version()
+    installed_svc = service_installed()
+    if old and "+" in old and installed_svc:
+        base = old.split("+")[0]
+        print("先切回同基础版本的官方版", base)
+        activate(official(base), old)
+    elif "+" in cli_ver:
+        base = cli_ver.split("+")[0]
+        print("后台服务未安装，仅将 CLI 切回官方版", base)
+        run(official(base) / "t3", "install", env=cli_env(), timeout=60)
+    elif old and "+" in old:
+        print("后台服务已卸载，跳过服务切换")
+    elif old:
+        print(f"当前已是官方版本 {old}，无需切换")
+    else:
+        print("未检测到已安装的 T3 服务，跳过切回官方")
+    tool = ROOT / "installed" / "t3-custom"
+    link = BIN.parent / "t3-custom"
+    if os.path.lexists(link):
+        if link.is_symlink() and link.resolve() == tool.resolve():
+            link.unlink()
+            print("已删除命令", link)
+        else:
+            print("警告: 跳过非本工具创建的", link)
+    if ROOT.exists():
+        shutil.rmtree(ROOT)
+        print("已清理", ROOT)
+    print("卸载完成（~/.t3/userdata 中的数据未受影响）")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="t3-custom", description="管理本机 T3 自定义构建和后台服务")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("install", help="安装当前脚本到 ~/.local/bin/t3-custom")
+    commands.add_parser("uninstall", help="切回官方版本并卸载 t3-custom 及其缓存")
+    commands.add_parser("self-update", help="从 Fork 最新 custom/v* 标签更新 t3-custom 脚本自身")
+    commands.add_parser("status", help="检查命令、服务、Fork 标签和官方最新稳定版")
+    for name, help_text in [("prepare", "只构建和验证，不切换"), ("update", "构建并切换 CLI 和服务")]:
+        cmd = commands.add_parser(name, help=help_text)
+        cmd.add_argument("version", nargs="?", help="版本号（如 0.1.19）或标签（如 custom/v0.1.19-0）")
+        cmd.add_argument("--from", dest="from_repo", help="从本地 Git 仓库当前 HEAD 构建（调试用）")
+        cmd.add_argument("--verify", action="store_true", help="在本地重新运行检查和定制测试")
+    gc_cmd = commands.add_parser("gc", help="清理 builds/ 中的旧构建（保留当前、回滚和最近 2 个）")
+    gc_cmd.add_argument("--dry-run", action="store_true", help="仅预览将删除的目录")
+    commands.add_parser("rollback", help="尝试切回上次保存的版本，保留 T3 数据库兼容性检查")
+    commands.add_parser("official", help="切换到相同基础版本的官方 CLI 和服务")
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(sys.platform == "darwin" and os.uname().machine == "arm64", "当前支持 Apple Silicon macOS")
+    for directory in (ROOT, TOOLS, BUILDS, ROOT / "history"):
+        directory.mkdir(exist_ok=True, parents=True)
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        os.environ.pop(k, None)
+    if os.getenv("T3CODE_HOME"):
+        require(
+            Path(os.environ["T3CODE_HOME"]).expanduser().resolve() == T3.resolve(),
+            "仅支持默认 T3 目录 ~/.t3",
+        )
+    if args.action == "status":
+        return status()
+    with (ROOT / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("另一个 t3-custom 任务正在运行") from None
+        if args.action == "install":
+            return install()
+        if args.action == "self-update":
+            return self_update()
+        if args.action == "gc":
+            return gc(dry_run=args.dry_run)
+        if args.action == "prepare":
+            prepare(args.version, from_repo=args.from_repo, do_verify=args.verify)
+            return
+        require(
+            not os.getenv("T3_BOOT_SERVICE_UNIT") and not os.getenv("T3_SERVICE_LAUNCHER_CONTEXT"),
+            "请在 macOS 系统终端运行，避免被服务重启中断",
+        )
+        old = active()
+        if args.action == "uninstall":
+            return uninstall(old)
+        if args.action == "official":
+            source = official(old.split("+")[0] if old else latest_upstream())
+        elif args.action == "rollback":
+            v = previous()
+            require(v, "没有与当前服务匹配的回滚记录")
+            source = verify(BUILDS / v, v)
+        else:
+            source = prepare(args.version, from_repo=args.from_repo, do_verify=args.verify)
+            require(not old or numbers(source.name) >= numbers(old), "目标低于当前版本，请改用 rollback")
+        activate(source, old, rollback=args.action == "rollback")
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.exit("t3-custom 失败 — " + str(exc))
+    except KeyboardInterrupt:
+        sys.exit("已中断，请用 t3-custom status 检查版本")

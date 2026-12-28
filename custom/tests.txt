@@ -1,0 +1,12 @@
+apps/server/src/cli/pair.test.ts
+apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+apps/server/src/orchestration-v2/DelegateLaunches.test.ts
+apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts
+apps/server/src/provider/CodexProvider.test.ts
+apps/server/src/provider/Drivers/CodexDriver.test.ts
+apps/server/src/provider/ProviderRegistry.test.ts
+apps/server/src/provider/codexUsageLimits.test.ts
+apps/server/src/textGeneration/TextGeneration.test.ts
+packages/provider-core/src/server/managedProvider.test.ts
+packages/provider-core/src/server/usageLimits.test.ts
+packages/shared/src/usageLimits.test.ts
