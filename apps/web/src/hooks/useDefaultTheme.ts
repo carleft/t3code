@@ -9,6 +9,7 @@ import { environmentServerConfigsAtom, themeServerSettingsAtom } from "../state/
 import { getThemeDefinition, singleAppearanceOf, subscribeToCustomThemes } from "../themePalette";
 import { getClientSettings, persistClientSettingsUpdate } from "./useSettings";
 import { getThemeSnapshot, setAppearanceMode, setTheme } from "./useTheme";
+import { leaveNewYearTheme } from "../newYearTheme/newYearTheme";
 
 const APPLIED_DEFAULT_THEME_STORAGE_PREFIX = "t3code:default-theme-applied:v2:";
 const APPLIED_DEFAULT_APPEARANCE_STORAGE_PREFIX = "t3code:default-appearance-applied:v1:";
@@ -83,7 +84,12 @@ function adoptDefaultTheme(): void {
   if (generation === null) return;
   if (definition === null) {
     // The stock theme keeps the client's own light, dark, or system mode.
-    if (setTheme(getThemeSnapshot().appearanceMode)) writeAppliedGeneration(storageKey, generation);
+    if (
+      setTheme(getThemeSnapshot().appearanceMode) &&
+      writeAppliedGeneration(storageKey, generation)
+    ) {
+      leaveNewYearTheme();
+    }
     return;
   }
 
@@ -92,7 +98,7 @@ function adoptDefaultTheme(): void {
   const half = singleAppearanceOf(definition);
   // Only record adoption after both writes succeed, so an appearance failure remains retryable.
   if (half !== null && themeSetsOwnMode(settings) && !setAppearanceMode(half)) return;
-  writeAppliedGeneration(storageKey, generation);
+  if (writeAppliedGeneration(storageKey, generation)) leaveNewYearTheme();
 }
 
 /** Like the theme, the environment's mode applies once per set, then local choices win. */

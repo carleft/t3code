@@ -391,7 +391,7 @@ export function HtmlRenderDocument(props: {
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
-  const theme = useHtmlRenderTheme();
+  const theme = useHtmlRenderTheme({ overScene: props.containScroll === true });
   const [selection, setSelection] = useState<ReturnType<typeof readHtmlRenderSelection>>(null);
   const tooLong = selection && selection.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const menuRef = useRef<HTMLDivElement>(null);

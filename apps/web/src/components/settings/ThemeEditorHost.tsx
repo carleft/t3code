@@ -11,6 +11,7 @@ import {
 } from "../../themePalette";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useThemeEditorStore } from "./themeEditorStore";
+import { leaveNewYearTheme } from "../../newYearTheme/newYearTheme";
 
 const ThemeEditorPanel = lazy(() =>
   import("./ThemeEditorPanel").then((module) => ({ default: module.ThemeEditorPanel })),
@@ -47,6 +48,7 @@ export function ThemeEditorHost() {
         );
         return false;
       }
+      leaveNewYearTheme();
       return true;
     }
     if (!created) {
@@ -69,6 +71,7 @@ export function ThemeEditorHost() {
       );
       return false;
     }
+    leaveNewYearTheme();
     return true;
   };
 

@@ -378,6 +378,12 @@ const SETTINGS_SEARCH_ITEMS = [
     targetId: "appearance",
   },
   {
+    id: "new-year-theme",
+    title: msg("New Year theme"),
+    to: "/settings/appearance",
+    searchTerms: [msg("dusk night train winter snow holiday christmas seasonal")],
+  },
+  {
     // Prefixed because the slider control already owns the `appearance-contrast` id.
     id: "setting-appearance-contrast",
     title: msg("Contrast"),

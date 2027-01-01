@@ -7,6 +7,7 @@ import { useCustomThemes } from "../hooks/useCustomThemes";
 import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
 import { useTheme } from "../hooks/useTheme";
 import { getThemeDefinition } from "../themePalette";
+import { leaveNewYearTheme } from "../newYearTheme/newYearTheme";
 import {
   ADDON_ICON_CLASS,
   ITEM_ICON_CLASS,
@@ -117,7 +118,8 @@ export function useCommandPaletteThemeItems() {
               previews.length === 1 && id !== null
                 ? setThemeHalf(previews[0]!.mode, id)
                 : setTheme(id ?? appearanceMode);
-            if (!saved) notifyThemeSaveFailure(messages);
+            if (saved) leaveNewYearTheme();
+            else notifyThemeSaveFailure(messages);
           },
         })),
       },

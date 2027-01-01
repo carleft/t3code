@@ -54,6 +54,7 @@ import {
   type ThemeMode,
 } from "./ThemePreviewCircles";
 import { ThemeWireframe } from "./ThemeWireframe";
+import { leaveNewYearTheme } from "../../newYearTheme/newYearTheme";
 import { T, useGT, plural, part } from "gt-react";
 
 const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [
@@ -605,7 +606,8 @@ export function ThemeLibrary({
 
   const persistTheme = (nextTheme: string) => {
     const didSave = setTheme(nextTheme);
-    if (!didSave) notifyThemeSaveFailure();
+    if (didSave) leaveNewYearTheme();
+    else notifyThemeSaveFailure();
     return didSave;
   };
 
@@ -626,7 +628,9 @@ export function ThemeLibrary({
     // Read raw halves before persistTheme clears them; themeHalves omits published themes not yet streamed
     // in.
     const storedHalves = readThemeHalvesRaw();
-    if (removesBase && !persistTheme(appearanceMode === "system" ? "system" : appearanceMode)) {
+    // Not persistTheme: removing a theme picks no other one, so a New Year theme stays on.
+    if (removesBase && !setTheme(appearanceMode === "system" ? "system" : appearanceMode)) {
+      notifyThemeSaveFailure();
       return;
     }
     for (const appearance of ["light", "dark"] as const) {
@@ -665,9 +669,8 @@ export function ThemeLibrary({
       }
       return;
     }
-    if (!setThemeHalf(appearance, cardId)) {
-      notifyThemeSaveFailure();
-    }
+    if (setThemeHalf(appearance, cardId)) leaveNewYearTheme();
+    else notifyThemeSaveFailure();
   };
 
   const activeThemeForAppearance =
