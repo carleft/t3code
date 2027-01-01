@@ -11,7 +11,7 @@
 curl -fsSL https://raw.githubusercontent.com/carleft/t3code/t3-custom/custom/install.sh | sh
 ```
 
-上面的命令只安装 `t3-custom` 脚本本身；首次装好后，在 **macOS 系统终端** 运行 `t3-custom update` 完成构建与切换。装好后无需保留源码仓库；日常升级同样用 `t3-custom update`，**不要**用官方 `t3 update` 或界面自动更新覆盖。
+上面的命令只安装 `t3-custom` 脚本本身；首次装好后，在 **macOS 系统终端** 运行 `t3-custom setup` 完成构建与切换。装好后无需保留源码仓库；日常升级已启用自定义 server 时用 `t3-custom update`，**不要**用官方 `t3 update` 或界面自动更新覆盖。
 
 ## 相比官方版的定制改动
 
@@ -25,14 +25,16 @@ curl -fsSL https://raw.githubusercontent.com/carleft/t3code/t3-custom/custom/ins
 
 ## 高频命令
 
-| 命令                  | 说明                                        | 在哪跑             |
-| --------------------- | ------------------------------------------- | ------------------ |
-| `t3-custom status`    | 查看当前版本、本地缓存及是否有新版          | 哪都能跑           |
-| `t3-custom update`    | 安装/升级到最新已验证的定制版（**最常用**） | **macOS 系统终端** |
-| `t3-custom rollback`  | 一键回滚到上一版本                          | **macOS 系统终端** |
-| `t3-custom uninstall` | 切回同基础版本的官方原版并卸载 `t3-custom`  | **macOS 系统终端** |
+| 命令                  | 说明                                          | 在哪跑             |
+| --------------------- | --------------------------------------------- | ------------------ |
+| `t3-custom status`    | 查看 script / server / desktop 官方 vs 自定义 | 哪都能跑           |
+| `t3-custom setup`     | 首次或切到最新自定义（**首次安装后常用**）    | **macOS 系统终端** |
+| `t3-custom update`    | 升级**已是自定义**的 server / 桌面前端        | **macOS 系统终端** |
+| `t3-custom official`  | 切回官方 server 和/或桌面内置前端             | **macOS 系统终端** |
+| `t3-custom gc`        | 清理旧构建与临时目录                          | 哪都能跑           |
+| `t3-custom uninstall` | 恢复官方并卸载 `t3-custom`                    | **macOS 系统终端** |
 
-完整 9 条命令、参数说明、自动化流程与冲突处理见 [**`custom/README.md`**](./custom/README.md)。
+完整 6 条命令、参数说明、自动化流程与冲突处理见 [**`custom/README.md`**](./custom/README.md)。
 
 ---
 

@@ -19,17 +19,24 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 HOME = Path.home()
 ROOT = HOME / ".local/share/t3-custom"
+INSTALLED_SCRIPT = ROOT / "installed/t3-custom"
+INSTALLED_TAG = ROOT / "installed.tag"
 FORK_REPO = ROOT / "fork.git"
 T3 = HOME / ".t3"
 VERSIONS = T3 / "runtime/versions"
 BIN = HOME / ".local/bin/t3"
 BUILDS = ROOT / "builds"
 TOOLS = ROOT / "tools"
+DESKTOP_FRONTEND = ROOT / "desktop-frontend"
+DESKTOP_FRONTEND_MARKER = ROOT / "desktop-frontend.version"
+DESKTOP_SETTINGS = T3 / "userdata/desktop-settings.json"
+DESKTOP_APP = Path("/Applications/T3 Code (Beta).app")
 CODESIGN_IDENTIFIER = "dev.local.t3-custom"
 FORK = "https://github.com/carleft/t3code"
 UPSTREAM = "https://github.com/pingdotgg/t3code"
+BUILD_RECIPE_VERSION = "2"
 PLAIN = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-VERSION = PLAIN + r"(?:\+(?:custom|magpie)(?:\.[0-9]+)+)?"
+VERSION = PLAIN + r"(?:\+(?:custom|magpie|local)(?:\.[0-9]+)+)?"
 CUSTOM_TAG_RE = re.compile(rf"^custom/v({PLAIN})-(0|[1-9][0-9]*)$")
 T3_CONNECT_KEYS = (
     "T3CODE_CLERK_PUBLISHABLE_KEY",
@@ -37,6 +44,8 @@ T3_CONNECT_KEYS = (
     "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
     "T3CODE_RELAY_URL",
 )
+SCRIPT_REEXECED = False
+
 PUBLIC_CONFIG_ENV_KEYS = (
     "T3CODE_CLERK_PUBLISHABLE_KEY",
     "VITE_CLERK_PUBLISHABLE_KEY",
@@ -88,6 +97,10 @@ def version_sort_key(v):
 def validate(v):
     require(isinstance(v, str) and re.fullmatch(VERSION, v), "无法识别版本，停止操作")
     return v
+
+
+def is_custom_build_version(v):
+    return isinstance(v, str) and any(marker in v for marker in ("+custom.", "+magpie.", "+local."))
 
 
 def run(*args, cwd=ROOT, env=None, capture=False, timeout=None):
@@ -150,7 +163,6 @@ def list_custom_tags():
         match = CUSTOM_TAG_RE.fullmatch(tag)
         if not match:
             continue
-        # Prefer the peeled commit SHA for annotated tags.
         if tag not in by_tag or peeled:
             by_tag[tag] = (numbers(match[1]), int(match[2]), match[1], tag, sha)
     return sorted(by_tag.values())
@@ -206,12 +218,18 @@ def active():
     if not state.exists():
         return None
     data = json.loads(state.read_text())
+    require(isinstance(data, dict) and "activeVersion" in data, f"服务状态格式异常: {state}")
     return validate(data["activeVersion"])
 
 
 def installed_tag(version):
     marker = VERSIONS / version / ".custom-tag"
     return marker.read_text().strip() if marker.is_file() else None
+
+
+def build_protocol(folder):
+    marker = folder / ".launcher-protocol"
+    return marker.read_text().strip() if marker.is_file() else "4"
 
 
 def ready(folder, v):
@@ -255,7 +273,9 @@ def write_connect_env(tree):
     return values
 
 
-def verify(folder, v, protocol="4"):
+def verify(folder, v, protocol=None):
+    if protocol is None:
+        protocol = build_protocol(folder)
     require(ready(folder, v), "安装目录不完整 " + str(folder))
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         env = dict(os.environ, T3CODE_HOME=tmp)
@@ -277,11 +297,13 @@ def verify(folder, v, protocol="4"):
     return folder
 
 
-def official(v):
+def official(v, protocol=None):
     stable(v)
     for base in (VERSIONS, BUILDS):
-        if ready(base / v, v):
-            return verify(base / v, v)
+        folder = base / v
+        if ready(folder, v):
+            return verify(folder, v, build_protocol(folder))
+    fallback_proto = protocol if protocol is not None else "4"
     print("下载官方运行包", v)
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         root = Path(temp)
@@ -296,12 +318,12 @@ def official(v):
         target.mkdir()
         run("tar", "-xzf", archive, "-C", target, "--strip-components=1")
         (target / ".install-complete").write_text(v + "\n")
-        verify(target, v).rename(BUILDS / v)
+        (target / ".launcher-protocol").write_text(fallback_proto + "\n")
+        verify(target, v, fallback_proto).rename(BUILDS / v)
     return BUILDS / v
 
 
 def copy_tree(src, dst):
-    # APFS clones keep rollback snapshots independent even when T3 prunes its own cache.
     run("/bin/cp", "-cR", src, dst)
 
 
@@ -468,14 +490,14 @@ def sign(binary):
 def build_digest(commit_sha):
     h = hashlib.sha256()
     h.update(commit_sha.encode())
-    h.update(hashlib.sha256(Path(__file__).read_bytes()).digest())
+    h.update(hashlib.sha256(BUILD_RECIPE_VERSION.encode()).digest())
     h.update(hashlib.sha256(codesign_identity().encode()).digest())
     return h.hexdigest()
 
 
-def find_reusable_build(ver, digest, expected_tag=None):
+def find_reusable_build(ver, digest, expected_tag=None, suffix="+custom."):
     existing = sorted(
-        (p for p in BUILDS.glob(ver + "+custom.*") if re.fullmatch(VERSION, p.name)),
+        (p for p in BUILDS.glob(ver + suffix + "*") if re.fullmatch(VERSION, p.name)),
         key=lambda p: version_sort_key(p.name),
         reverse=True,
     )
@@ -491,11 +513,12 @@ def find_reusable_build(ver, digest, expected_tag=None):
     return None
 
 
-def next_version(ver, preferred_rev=None):
+def next_build_version(ver, preferred_rev=None, flavor="custom"):
     i = 0 if preferred_rev is None else preferred_rev
-    while any((base / f"{ver}+custom.{i}").exists() for base in (BUILDS, VERSIONS)):
+    suffix = f"+{flavor}."
+    while any((base / f"{ver}{suffix}{i}").exists() for base in (BUILDS, VERSIONS)):
         i += 1
-    return f"{ver}+custom.{i}"
+    return f"{ver}{suffix}{i}"
 
 
 def run_local_checks(tree, env, base_tag=None):
@@ -552,7 +575,7 @@ def build_from_tree(tree, ver, version, digest, tag_label, env_check=False, base
         env["APP_VERSION"] = version
         step("node", "--run", "build", cwd=tree / "apps/web")
         step("node", "apps/server/scripts/cli.ts", "build-exe")
-        source = official(ver)
+        source = official(ver, protocol=launcher_protocol(tree))
         stage = tmp / "runtime"
         copy_tree(source, stage)
         old_client = stage / "client"
@@ -570,20 +593,52 @@ def build_from_tree(tree, ver, version, digest, tag_label, env_check=False, base
         (stage / ".custom-input").write_text(digest + "\n")
         (stage / ".custom-tag").write_text(tag_label + "\n")
         protocol = launcher_protocol(tree)
+        (stage / ".launcher-protocol").write_text(protocol + "\n")
         verify(stage, version, protocol).rename(BUILDS / version)
     print("已通过预检", version, f"({tag_label})")
     return BUILDS / version
 
 
-def prepare(spec=None, from_repo=None, do_verify=False):
+def build_flavor(v):
+    if "+custom." in v:
+        return "custom"
+    if "+magpie." in v:
+        return "magpie"
+    if "+local." in v:
+        return "local"
+    return "official"
+
+
+def refuse_downgrade_before_build(spec=None, from_repo=None):
+    old = active()
+    if not old or from_repo:
+        return
+    _, rev, ver, tag, commit_sha = resolve_custom_tag(spec)
+    planned = tag_to_version(ver, rev)
+    reused = find_reusable_build(ver, build_digest(commit_sha), expected_tag=tag)
+    if reused:
+        planned = reused.name
+    old_base, planned_base = numbers(old), numbers(planned)
+    if planned_base < old_base:
+        require(False, "目标低于当前服务版本，无法降级")
+    if planned_base == old_base and build_flavor(planned) == build_flavor(old):
+        require(
+            version_sort_key(planned) >= version_sort_key(old),
+            "目标低于当前服务版本，无法降级",
+        )
+
+
+def build_prepare(spec=None, from_repo=None, do_verify=False):
     if from_repo:
         with checkout_local(from_repo) as (tree, ver, commit_sha, repo, base_tag):
             digest = build_digest(commit_sha)
-            reused = find_reusable_build(ver, digest)
+            reused = find_reusable_build(ver, digest, suffix="+local.")
+            if not reused:
+                reused = find_reusable_build(ver, digest, suffix="+custom.")
             if reused and not do_verify:
                 print("复用已验证构建", reused.name)
-                return verify(reused, reused.name, launcher_protocol(tree))
-            version = next_version(ver)
+                return verify(reused, reused.name)
+            version = next_build_version(ver, flavor="local")
             print("从本地仓库构建", version, "基线", base_tag, "提交", commit_sha[:10])
             return build_from_tree(
                 tree,
@@ -601,7 +656,7 @@ def prepare(spec=None, from_repo=None, do_verify=False):
     if reused and not do_verify:
         print("复用已验证构建", reused.name, f"({tag})")
         return verify(reused, reused.name)
-    version = next_version(ver, preferred_rev=rev)
+    version = next_build_version(ver, preferred_rev=rev, flavor="custom")
     if version != tag_to_version(ver, rev):
         print(f"提示: {tag_to_version(ver, rev)} 已存在且输入不同，改用 {version}")
     print("构建", version, "来源标签", tag, "提交", commit_sha[:10])
@@ -629,17 +684,6 @@ def prepare(spec=None, from_repo=None, do_verify=False):
         )
 
 
-def snapshot(source):
-    v = validate(source.name)
-    saved = BUILDS / v
-    if not saved.exists():
-        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
-            folder = Path(temp) / v
-            copy_tree(verify(source, v), folder)
-            verify(folder, v).rename(saved)
-    return verify(saved, v)
-
-
 def publish(source):
     v = validate(source.name)
     dest = VERSIONS / v
@@ -647,8 +691,8 @@ def publish(source):
         with tempfile.TemporaryDirectory(dir=VERSIONS, prefix=".staging-custom-") as tmp:
             folder = Path(tmp) / v
             copy_tree(source, folder)
-            verify(folder, v).rename(dest)
-    verify(dest, v)
+            verify(folder, v, build_protocol(folder)).rename(dest)
+    verify(dest, v, build_protocol(dest))
     if (source / ".custom-input").exists():
         require(
             (dest / ".custom-input").read_bytes() == (source / ".custom-input").read_bytes(),
@@ -689,16 +733,6 @@ def serving(v):
     return False
 
 
-def previous():
-    record = ROOT / "history/previous"
-    if not record.exists() or not active():
-        return None
-    state = json.loads(record.read_text())
-    if state["to"] != active():
-        return None
-    return validate(state["from"])
-
-
 def cli_env():
     return dict(os.environ, T3CODE_HOME=str(T3), T3CODE_INSTALL_BIN_DIR=str(BIN.parent))
 
@@ -709,12 +743,261 @@ def cli_version():
     return output(BIN, "--version", env=cli_env(), timeout=20).removeprefix("t3 v")
 
 
-def activate(source, old, rollback=False):
+def desktop_frontend_dir_ok():
+    return (
+        not DESKTOP_FRONTEND.is_symlink()
+        and (DESKTOP_FRONTEND / "index.html").is_file()
+        and (DESKTOP_FRONTEND / "assets").is_dir()
+    )
+
+
+def desktop_frontend_version():
+    if not desktop_frontend_dir_ok() or not DESKTOP_FRONTEND_MARKER.is_file():
+        return None
+    return DESKTOP_FRONTEND_MARKER.read_text().strip() or None
+
+
+def desktop_configured_frontend():
+    if not DESKTOP_SETTINGS.is_file():
+        return None
+    try:
+        data = json.loads(DESKTOP_SETTINGS.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    frontend = data.get("customFrontend")
+    return frontend if isinstance(frontend, dict) else None
+
+
+def desktop_expected_path():
+    return str(DESKTOP_FRONTEND.resolve())
+
+
+def desktop_on_ours():
+    configured = desktop_configured_frontend()
+    return bool(configured and configured.get("directory") == desktop_expected_path())
+
+
+def desktop_foreign_frontend():
+    configured = desktop_configured_frontend()
+    if not configured:
+        return None
+    directory = configured.get("directory")
+    server = configured.get("server")
+    if directory and directory != desktop_expected_path():
+        return directory
+    if server:
+        return f"dev:{server}"
+    return None
+
+
+def desktop_app_version():
+    plist = DESKTOP_APP / "Contents/Info.plist"
+    if not plist.is_file():
+        return None
+    try:
+        return output(
+            "/usr/bin/plutil",
+            "-extract",
+            "CFBundleShortVersionString",
+            "raw",
+            "-o",
+            "-",
+            plist,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def desktop_app_running():
+    prefix = str(DESKTOP_APP / "Contents/MacOS") + "/"
+    try:
+        rows = output("/bin/ps", "-axo", "pid=,comm=", timeout=8).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(
+        len(parts := row.strip().split(None, 1)) == 2 and parts[1].startswith(prefix)
+        for row in rows
+    )
+
+
+def require_desktop_restart_if_running(restart, *, server_switch_ok=False):
+    if desktop_app_running():
+        msg = (
+            "桌面版正在运行；直接修改配置会被内存状态覆盖。请先退出 T3 Code (Beta)，或加 --restart 参数重试"
+        )
+        if server_switch_ok:
+            msg = (
+                "server 已切换成功，但桌面版正在运行，无法写入 desktop 配置。"
+                "请运行 t3-custom setup desktop --restart"
+            )
+        require(restart, msg)
+
+
+def running_inside_desktop_app():
+    app_marker = str(DESKTOP_APP) + "/Contents/"
+    exe_prefix = str(DESKTOP_APP / "Contents/MacOS") + "/"
+    pid = os.getpid()
+    for _ in range(64):
+        try:
+            row = output("/bin/ps", "-o", "ppid=,args=", "-p", str(pid), timeout=5).strip()
+        except (OSError, subprocess.SubprocessError):
+            break
+        if not row:
+            break
+        parts = row.split(None, 1)
+        if len(parts) < 1:
+            break
+        ppid = int(parts[0])
+        args = parts[1] if len(parts) > 1 else ""
+        if app_marker in args or args.startswith(exe_prefix.rstrip("/")):
+            return True
+        if ppid <= 1:
+            break
+        pid = ppid
+    return False
+
+
+def read_desktop_settings():
+    if not DESKTOP_SETTINGS.is_file():
+        return {}
+    try:
+        data = json.loads(DESKTOP_SETTINGS.read_text())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"无法解析桌面配置 {DESKTOP_SETTINGS}: {exc}") from exc
+    require(isinstance(data, dict), f"桌面配置格式异常，未修改: {DESKTOP_SETTINGS}")
+    return data
+
+
+def quit_desktop_app(timeout=20):
+    run("/usr/bin/osascript", "-e", f'tell application "{DESKTOP_APP.stem}" to quit', timeout=15)
+    deadline = time.monotonic() + timeout
+    while desktop_app_running():
+        require(
+            time.monotonic() < deadline,
+            "桌面版未能及时退出，请手动退出 T3 Code (Beta) 后重试",
+        )
+        time.sleep(0.5)
+
+
+def check_change_allowed(data, enable):
+    expected = desktop_expected_path()
+    current = data.get("customFrontend")
+    if enable:
+        if isinstance(current, dict) and current.get("directory") == expected:
+            return False
+        return True
+    if current is None:
+        return False
+    require(
+        isinstance(current, dict) and current.get("directory") == expected,
+        "桌面版当前指向其他自定义前端，未自动修改；请在桌面版菜单「查看 → 恢复内置前端」操作",
+    )
+    return True
+
+
+def apply_desktop_settings_change(data, enable):
+    expected = desktop_expected_path()
+    if not check_change_allowed(data, enable):
+        return data, False
+    current = data.get("customFrontend")
+    if enable:
+        if current is not None:
+            print("替换现有自定义前端配置:", json.dumps(current, ensure_ascii=False))
+        data = dict(data)
+        data["customFrontend"] = {"directory": expected}
+        return data, True
+    data = dict(data)
+    del data["customFrontend"]
+    return data, True
+
+
+def update_desktop_frontend_setting(enable, restart=False, *, server_switch_ok=False):
+    expected = desktop_expected_path()
+    read_desktop_settings()
+    if not check_change_allowed(read_desktop_settings(), enable):
+        print("桌面版已启用自定义前端", expected) if enable else print("桌面版当前未使用自定义前端")
+        return False
+
+    was_running = desktop_app_running()
+    quit_for_write = False
+    try:
+        if was_running:
+            require_desktop_restart_if_running(restart, server_switch_ok=server_switch_ok)
+            require(
+                not running_inside_desktop_app(),
+                "当前进程在桌面版应用内启动，--restart 会先终止本终端。"
+                "请在 macOS 系统终端运行此命令",
+            )
+            quit_for_write = True
+            print("正在退出桌面版以写入配置…")
+            quit_desktop_app()
+
+        data, changed = apply_desktop_settings_change(read_desktop_settings(), enable)
+        if not changed:
+            print("桌面版已启用自定义前端", expected) if enable else print("桌面版当前未使用自定义前端")
+            return False
+
+        DESKTOP_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        atomic(
+            DESKTOP_SETTINGS,
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            0o600,
+        )
+        print(("已启用桌面自定义前端 " + expected) if enable else "已恢复桌面版默认内置前端")
+        return True
+    finally:
+        if quit_for_write:
+            print("正在重新启动桌面版…")
+            try:
+                run("/usr/bin/open", "-a", str(DESKTOP_APP), timeout=15)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("警告: 自动重新启动桌面版失败，请手动打开 T3 Code (Beta) —", exc)
+
+
+def sync_desktop_frontend(source, v, force=False):
+    client = source / "client"
+    require((client / "index.html").is_file(), "缺少前端资源目录 " + str(client))
+    require((client / "assets").is_dir(), "缺少前端 assets 目录 " + str(client / "assets"))
+    if not force and desktop_frontend_version() == v and desktop_frontend_dir_ok():
+        return False
+    with tempfile.TemporaryDirectory(prefix=".desktop-frontend-", dir=ROOT) as tmp:
+        tmp_dir = Path(tmp)
+        staging = tmp_dir / "client"
+        backup = tmp_dir / "previous"
+        copy_tree(client, staging)
+        os.utime(staging / "index.html", None)
+        if DESKTOP_FRONTEND.is_symlink():
+            DESKTOP_FRONTEND.unlink()
+        elif DESKTOP_FRONTEND.exists():
+            DESKTOP_FRONTEND.rename(backup)
+        try:
+            staging.rename(DESKTOP_FRONTEND)
+        except BaseException:
+            if backup.exists() and not DESKTOP_FRONTEND.exists():
+                backup.rename(DESKTOP_FRONTEND)
+            raise
+    atomic(DESKTOP_FRONTEND_MARKER, v + "\n", 0o600)
+    print("已同步桌面前端", DESKTOP_FRONTEND.resolve(), f"({v})")
+    return True
+
+
+def sync_desktop_frontend_warn(source, v, force=False):
+    if not desktop_on_ours():
+        return False
+    try:
+        return sync_desktop_frontend(source, v, force=force)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+        print("警告: 桌面前端同步失败（server 已切换成功）—", exc)
+        return False
+
+
+def activate(source, old):
     v = validate(source.name)
     require(old == active(), "构建期间服务版本已变更，请重新检查状态")
-    require(not old or rollback or numbers(v) >= numbers(old), "降级请使用 rollback")
-    if old and old != v:
-        snapshot(VERSIONS / old)
+    require(not old or numbers(v) >= numbers(old), "目标低于当前服务版本，无法降级")
     VERSIONS.mkdir(parents=True, exist_ok=True)
     exe = publish(source)
     env = cli_env()
@@ -723,25 +1006,15 @@ def activate(source, old, rollback=False):
         run(exe, "service", "install", env=env)
     elif old != v:
         require(active() == old, "服务版本已变更，请重新检查状态")
-        record = ROOT / "history/previous"
-        before = record.read_text() if record.exists() else None
-        atomic(record, json.dumps({"from": old, "to": v}))
         print("切换并重启服务", old, "→", v)
-        try:
-            run(exe, "service", "install", *(["--allow-downgrade"] if rollback else []), env=env)
-        finally:
-            if active() == old:
-                if before is None:
-                    record.unlink()
-                else:
-                    atomic(record, before)
+        run(exe, "service", "install", env=env)
     elif not serving(v):
         run(exe, "service", "restart", env=env)
     deadline = time.monotonic() + 90
     while active() != v or not serving(v):
         require(
             time.monotonic() < deadline,
-            "尚未确认新服务在监听，检查 t3-custom status 和服务日志，需要时执行 rollback",
+            "尚未确认新服务在监听，请检查 t3-custom status 和服务日志",
         )
         time.sleep(1)
     status_out = output(exe, "service", "status", env=env, timeout=30)
@@ -752,44 +1025,164 @@ def activate(source, old, rollback=False):
     print("CLI 和服务已就绪", v)
 
 
-def status():
-    current = active()
-    prev = previous()
-    print("CLI         ", cli_version())
-    print(
-        "Service     ",
-        current or "未安装",
-        ("运行中" if serving(current) else "未确认监听") if current else "",
-    )
-    if current and (cur_tag := installed_tag(current)):
-        print("当前标签    ", cur_tag)
-    print("可回滚      ", prev or "暂无切换记录")
-    built = sorted(
-        (p.name for p in BUILDS.glob("*+custom.*") if ready(p, p.name)),
-        key=version_sort_key,
-    )
-    print("已构建      ", ", ".join(built) or "无")
-    latest_tag_info = None
+def running_installed_script():
     try:
+        return INSTALLED_SCRIPT.is_file() and Path(__file__).resolve() == INSTALLED_SCRIPT.resolve()
+    except OSError:
+        return False
+
+
+def script_supports_new_cli(path):
+    path = Path(path)
+    if not path.is_file():
+        return False
+    result = subprocess.run(
+        [sys.executable, str(path), "setup", "-h"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=60,
+    )
+    return result.returncode == 0
+
+
+def update_script_from_tag(spec=None):
+    _, _, _, tag, commit_sha = resolve_custom_tag(spec)
+    with checkout_tag(tag, commit_sha) as tree:
+        candidate = tree / "custom/t3-custom"
+        require(candidate.is_file(), f"标签 {tag} 中缺少 custom/t3-custom")
+        run(sys.executable, "-m", "py_compile", str(candidate))
+        require(
+            script_supports_new_cli(candidate),
+            f"标签 {tag} 的 custom/t3-custom 尚不支持 6 命令 CLI（缺少 setup）；请等待新版 custom/v* 标签发布后再更新脚本",
+        )
+        INSTALLED_SCRIPT.parent.mkdir(parents=True, exist_ok=True)
+        atomic(INSTALLED_SCRIPT, candidate.read_text(), 0o700)
+    atomic(INSTALLED_TAG, tag + "\n", 0o600)
+    print("已更新 t3-custom 脚本", tag)
+    return tag
+
+
+def maybe_reexec_script(spec=None, from_repo=None, build_only=False):
+    if SCRIPT_REEXECED or not running_installed_script():
+        return
+    if spec or from_repo or build_only:
+        return
+    update_script_from_tag()
+    env = dict(os.environ, T3_CUSTOM_REEXECED="1")
+    os.execve(str(INSTALLED_SCRIPT), [str(INSTALLED_SCRIPT), *sys.argv[1:]], env)
+
+
+def server_status_label(current):
+    if not current:
+        return "未安装"
+    if is_custom_build_version(current):
+        return f"自定义 {current}"
+    return f"官方 {current}"
+
+
+def status():
+    def row(label, fn):
+        try:
+            fn()
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(label, f"无法读取 ({exc})")
+
+    current_holder = [None]
+
+    def script_row():
+        if not running_installed_script():
+            print("script      ", "本地脚本 (仓库 checkout)")
+            return
+        script_tag = INSTALLED_TAG.read_text().strip() if INSTALLED_TAG.is_file() else "本地/未知"
+        latest_script = "无法查询"
+        try:
+            latest_script = list_custom_tags()[-1][3]
+        except (OSError, IndexError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+        print("script      ", f"标签 {script_tag}", f"(Fork 最新 {latest_script})")
+
+    def server_row():
+        current = active()
+        current_holder[0] = current
+        svc_hint = ""
+        if current:
+            svc_hint = "运行中" if serving(current) else "未确认监听"
+        print("server      ", server_status_label(current), svc_hint, "(含 client/ Web UI)")
+
+    def cli_row():
+        current = current_holder[0]
+        cli_v = cli_version()
+        if current and cli_v != current:
+            print("CLI 不一致  ", cli_v, f"(service 为 {current})")
+        elif cli_v != "未安装":
+            print("CLI         ", cli_v)
+
+    def desktop_row():
+        try:
+            read_desktop_settings()
+        except RuntimeError:
+            print("desktop     ", "配置无法解析")
+            return
+        app_ver = desktop_app_version()
+        foreign = desktop_foreign_frontend()
+        if foreign:
+            print("desktop     ", f"其他自定义前端 ({foreign})")
+        elif desktop_on_ours():
+            synced = desktop_frontend_version()
+            print("desktop     ", f"自定义界面 {synced or '未同步'}")
+        elif app_ver:
+            print("desktop     ", f"官方内置前端 {app_ver}")
+        else:
+            print("desktop     ", "官方内置前端 (未安装桌面版)")
+
+    def desktop_dir_row():
+        synced_dir = desktop_frontend_version()
+        print("桌面前端目录", DESKTOP_FRONTEND.resolve(), f"({synced_dir or '未标记版本'})")
+
+    def cache_row():
+        built = sorted(
+            (p.name for p in BUILDS.glob("*+custom.*") if ready(p, p.name)),
+            key=version_sort_key,
+        )
+        local_built = sorted(
+            (p.name for p in BUILDS.glob("*+local.*") if ready(p, p.name)),
+            key=version_sort_key,
+        )
+        cache = built + local_built
+        print("已构建缓存  ", ", ".join(cache) or "无")
+
+    row("script      ", script_row)
+    row("server      ", server_row)
+    row("CLI         ", cli_row)
+    row("desktop     ", desktop_row)
+    row("桌面前端目录", desktop_dir_row)
+    row("已构建缓存  ", cache_row)
+
+    current = current_holder[0]
+    latest_tag_info = None
+
+    def fork_row():
+        nonlocal latest_tag_info
         latest_tag_info = list_custom_tags()[-1]
         _, rev, ver, tag, _ = latest_tag_info
         hint = ""
         if not current or installed_tag(current) != tag:
-            if not current or numbers(ver) >= numbers(current):
-                hint = f" (可运行 t3-custom update 升级到 {ver}+custom.{rev})"
+            if not current or numbers(ver) >= numbers(current.split("+")[0]):
+                if current and is_custom_build_version(current):
+                    hint = " (可运行 t3-custom update 或 setup server)"
+                else:
+                    hint = " (可运行 t3-custom setup server)"
         print("Fork 最新   ", f"{tag} → {ver}+custom.{rev}{hint}")
-    except (OSError, IndexError, ValueError, RuntimeError, subprocess.SubprocessError):
-        print("Fork 最新   ", "无法查询 custom/v* 标签")
-    try:
+
+    def upstream_row():
         recent = latest_upstream()
         note = ""
         if latest_tag_info and numbers(recent) > numbers(latest_tag_info[2]):
             note = " (上游有新版尚未同步，请检查 GitHub Actions / custom-sync Issue)"
-        elif not latest_tag_info and (not current or numbers(recent) > numbers(current)):
-            note = " 可更新"
         print("官方稳定版  ", f"{recent}{note}")
-    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
-        print("官方稳定版  ", "无法查询官方稳定版")
+
+    row("Fork 最新   ", fork_row)
+    row("官方稳定版  ", upstream_row)
 
 
 def service_installed():
@@ -802,14 +1195,42 @@ def service_installed():
     return result.returncode == 0
 
 
+GC_PROTECTED_NAMES = frozenset(
+    {
+        "fork.git",
+        "installed",
+        "desktop-frontend",
+        "desktop-frontend.version",
+        "codesign-identity",
+        "installed.tag",
+        "lock",
+        "builds",
+        "tools",
+    }
+)
+
+
+def gc_temp_candidates(base):
+    if not base.is_dir():
+        return []
+    out = []
+    for p in base.iterdir():
+        name = p.name
+        if name in GC_PROTECTED_NAMES:
+            continue
+        if name.startswith(("tmp", ".t3-custom-", ".desktop-frontend-", "installed.tag.")):
+            out.append(p)
+        elif name.endswith(".staging") or name.endswith(".old"):
+            out.append(p)
+    return out
+
+
 def gc(dry_run=False):
     current = active()
-    prev = previous()
     keep = set()
-    for v in (current, prev):
-        if v:
-            keep.add(v)
-            keep.add(v.split("+")[0])
+    if current:
+        keep.add(current)
+        keep.add(current.split("+")[0])
     custom_builds = sorted(
         (p for p in BUILDS.iterdir() if p.is_dir() and "+custom." in p.name and re.fullmatch(VERSION, p.name)),
         key=lambda p: version_sort_key(p.name),
@@ -830,72 +1251,224 @@ def gc(dry_run=False):
             removed.append(p)
         else:
             skipped.append(p.name)
-    print("保留:", ", ".join(kept) or "无")
+    temps = gc_temp_candidates(ROOT) + gc_temp_candidates(BUILDS)
+    print("保留 builds:", ", ".join(kept) or "无")
     if skipped:
         print("跳过未知目录:", ", ".join(skipped))
-    if not removed:
-        print("没有可清理的旧构建")
-        return
     for p in removed:
         if dry_run:
-            print("[dry-run] 将删除", p.name)
+            print("[dry-run] 将删除 builds/", p.name)
         else:
             shutil.rmtree(p)
-            print("已删除", p.name)
+            print("已删除 builds/", p.name)
+    for p in temps:
+        if dry_run:
+            print("[dry-run] 将删除临时", p)
+        else:
+            shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+            print("已删除临时", p)
+    if not dry_run and FORK_REPO.exists():
+        with contextlib.suppress(subprocess.CalledProcessError, OSError):
+            run("git", "-C", str(FORK_REPO), "worktree", "prune", cwd=ROOT)
+    if not removed and not temps:
+        print("没有可清理的内容")
 
 
-def install():
-    dst = ROOT / "installed"
-    dst.mkdir(parents=True, exist_ok=True)
-    tool = dst / "t3-custom"
-    link = BIN.parent / "t3-custom"
-    link.parent.mkdir(parents=True, exist_ok=True)
+def setup_server(restart_desktop=False):
+    maybe_reexec_script()
+    app_was_running = desktop_app_running()
+    refuse_downgrade_before_build()
+    old = active()
+    source = build_prepare()
+    activate(source, old)
+    if desktop_on_ours():
+        sync_desktop_frontend_warn(VERSIONS / source.name, source.name, force=True)
+    if (
+        not app_was_running
+        and not restart_desktop
+        and desktop_app_running()
+        and desktop_on_ours()
+    ):
+        print(
+            "提示: server 已切换成功，但桌面版已在运行；"
+            "若要写入 desktop 配置请运行 t3-custom setup desktop --restart"
+        )
+
+
+def refuse_foreign_desktop_config():
+    foreign = desktop_foreign_frontend()
     require(
-        not os.path.lexists(link) or (link.is_symlink() and link.resolve() == tool),
-        "已有其他 t3-custom 命令，未覆盖",
+        not foreign,
+        f"桌面版指向其他自定义前端 ({foreign})，请先恢复内置前端或手动处理后再继续",
     )
-    atomic(tool, Path(__file__).read_text(), 0o700)
-    if not link.is_symlink():
-        link.symlink_to(tool)
-    print("已安装", link)
-    if not shutil.which("t3-custom"):
-        print("将 ~/.local/bin 加到 PATH，或使用 ~/.local/bin/t3-custom")
 
 
-def self_update(spec=None):
-    _, _, _, tag, commit_sha = resolve_custom_tag(spec)
-    with checkout_tag(tag, commit_sha) as tree:
-        candidate = tree / "custom/t3-custom"
-        require(candidate.is_file(), f"标签 {tag} 中缺少 custom/t3-custom")
-        run(sys.executable, "-m", "py_compile", str(candidate))
-        dst = ROOT / "installed"
-        dst.mkdir(parents=True, exist_ok=True)
-        tool = dst / "t3-custom"
-        atomic(tool, candidate.read_text(), 0o700)
-    print("已从", tag, "更新 t3-custom")
+def setup_desktop(restart=False):
+    current = active()
+    require(current, "尚未安装 T3 server；请先运行 t3-custom setup server")
+    read_desktop_settings()
+    refuse_foreign_desktop_config()
+    require_desktop_restart_if_running(restart)
+    if not is_custom_build_version(current):
+        print("提示: server 当前为官方版；如需定制 server 请运行 t3-custom setup server")
+    sync_desktop_frontend(VERSIONS / current, current, force=True)
+    update_desktop_frontend_setting(True, restart=restart)
 
 
-def uninstall(old):
-    cli_ver = cli_version()
-    installed_svc = service_installed()
-    if old and "+" in old and installed_svc:
-        base = old.split("+")[0]
-        print("先切回同基础版本的官方版", base)
-        activate(official(base), old)
-    elif "+" in cli_ver:
-        base = cli_ver.split("+")[0]
-        print("后台服务未安装，仅将 CLI 切回官方版", base)
-        run(official(base) / "t3", "install", env=cli_env(), timeout=60)
-    elif old and "+" in old:
-        print("后台服务已卸载，跳过服务切换")
-    elif old:
-        print(f"当前已是官方版本 {old}，无需切换")
+def setup_all(restart=False):
+    read_desktop_settings()
+    refuse_foreign_desktop_config()
+    app_was_running = desktop_app_running()
+    if desktop_on_ours() or not desktop_configured_frontend():
+        if app_was_running:
+            require_desktop_restart_if_running(restart)
+            if restart:
+                require(
+                    not running_inside_desktop_app(),
+                    "当前进程在桌面版应用内启动，--restart 会先终止本终端。"
+                    "请在 macOS 系统终端运行此命令",
+                )
+    maybe_reexec_script()
+    refuse_downgrade_before_build()
+    old = active()
+    source = build_prepare()
+    activate(source, old)
+    try:
+        sync_desktop_frontend(VERSIONS / source.name, source.name, force=True)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+        print("警告: 桌面前端同步失败，未启用 desktop 自定义前端（server 已切换成功）—", exc)
+        return
+    update_desktop_frontend_setting(True, restart=restart, server_switch_ok=True)
+
+
+def official_server():
+    read_desktop_settings()
+    old = active()
+    require(old, "尚未安装 T3 服务")
+    base = old.split("+")[0]
+    source = official(base)
+    activate(source, old)
+    if desktop_on_ours():
+        sync_desktop_frontend_warn(source, base, force=True)
+
+
+def official_desktop(restart=False):
+    data = read_desktop_settings()
+    if not check_change_allowed(data, False):
+        print("桌面版当前未使用自定义前端")
+        return
+    require_desktop_restart_if_running(restart)
+    foreign = desktop_foreign_frontend()
+    require(not foreign, f"桌面版指向其他自定义前端 ({foreign})，拒绝自动修改")
+    update_desktop_frontend_setting(False, restart=restart)
+
+
+def official_all(restart=False):
+    read_desktop_settings()
+    foreign = desktop_foreign_frontend()
+    require(
+        not foreign,
+        f"桌面版指向其他自定义前端 ({foreign})，请先恢复内置前端后再运行 t3-custom official",
+    )
+    if desktop_on_ours():
+        require_desktop_restart_if_running(restart)
+    old = active()
+    require(old, "尚未安装 T3 服务")
+    base = old.split("+")[0]
+    if desktop_on_ours():
+        update_desktop_frontend_setting(False, restart=restart)
+    source = official(base)
+    activate(source, old)
+
+
+def restore_official_cli_only(base):
+    VERSIONS.mkdir(parents=True, exist_ok=True)
+    exe = publish(official(base))
+    run(exe, "install", env=cli_env(), timeout=120)
+    require(cli_version() == base, "官方 CLI 安装后版本仍不一致")
+
+
+def run_update(spec=None, from_repo=None, do_verify=False, build_only=False):
+    require(not (spec and from_repo), "不能同时指定版本参数与 --from，请二选一")
+    if not build_only:
+        maybe_reexec_script(spec=spec, from_repo=from_repo, build_only=build_only)
+    old = active()
+    if build_only:
+        build_prepare(spec, from_repo=from_repo, do_verify=do_verify)
+        return
+
+    server_custom = old and is_custom_build_version(old)
+    if from_repo or do_verify or spec:
+        if not server_custom:
+            require(
+                False,
+                "server 当前为官方版或未安装；请使用 t3-custom setup server 启用自定义，"
+                "或加 --build-only 仅本地构建",
+            )
+
+    built = None
+    if server_custom:
+        refuse_downgrade_before_build(spec=spec, from_repo=from_repo)
+        built = build_prepare(spec, from_repo=from_repo, do_verify=do_verify)
+        activate(built, old)
     else:
-        print("未检测到已安装的 T3 服务，跳过切回官方")
-    tool = ROOT / "installed" / "t3-custom"
+        print("跳过 server：当前为官方版或未安装（运行 t3-custom setup server 可切换到自定义）")
+
+    v = active()
+    if v and desktop_on_ours():
+        sync_desktop_frontend_warn(VERSIONS / v, v, force=False)
+
+
+def desktop_custom_cleared():
+    try:
+        data = read_desktop_settings()
+    except RuntimeError:
+        return False
+    current = data.get("customFrontend")
+    if current is None:
+        return True
+    if isinstance(current, dict) and current.get("directory") == desktop_expected_path():
+        return False
+    return True
+
+
+def uninstall_cmd(restart=False):
+    read_desktop_settings()
+    foreign = desktop_foreign_frontend()
+    if desktop_on_ours():
+        require_desktop_restart_if_running(restart)
+    elif foreign:
+        print("提示: 桌面版指向其他自定义前端，未修改", foreign)
+
+    if desktop_on_ours():
+        update_desktop_frontend_setting(False, restart=restart)
+        require(
+            desktop_custom_cleared(),
+            "卸载前未能从 desktop-settings.json 移除本工具管理的 customFrontend",
+        )
+
+    old = active()
+    if old and is_custom_build_version(old):
+        base = old.split("+")[0]
+        print("切回官方 server", base)
+        if service_installed():
+            activate(official(base), old)
+        else:
+            print("后台服务未安装，仅恢复官方 CLI（不会重新安装 launchd 服务）")
+            restore_official_cli_only(base)
+    else:
+        try:
+            cur_cli = cli_version()
+        except (OSError, subprocess.SubprocessError):
+            cur_cli = None
+        if cur_cli and is_custom_build_version(cur_cli):
+            base = cur_cli.split("+")[0]
+            print("恢复官方 CLI", base)
+            restore_official_cli_only(base)
+
     link = BIN.parent / "t3-custom"
     if os.path.lexists(link):
-        if link.is_symlink() and link.resolve() == tool.resolve():
+        if link.is_symlink() and link.resolve() == INSTALLED_SCRIPT.resolve():
             link.unlink()
             print("已删除命令", link)
         else:
@@ -907,25 +1480,43 @@ def uninstall(old):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="t3-custom", description="管理本机 T3 自定义构建和后台服务")
+    global SCRIPT_REEXECED
+    SCRIPT_REEXECED = os.environ.pop("T3_CUSTOM_REEXECED", None) == "1"
+    parser = argparse.ArgumentParser(
+        prog="t3-custom",
+        description="在官方与自定义之间切换 T3 server（CLI+服务+client/）与桌面前端",
+    )
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("install", help="安装当前脚本到 ~/.local/bin/t3-custom")
-    commands.add_parser("uninstall", help="切回官方版本并卸载 t3-custom 及其缓存")
-    commands.add_parser("self-update", help="从 Fork 最新 custom/v* 标签更新 t3-custom 脚本自身")
-    commands.add_parser("status", help="检查命令、服务、Fork 标签和官方最新稳定版")
-    for name, help_text in [("prepare", "只构建和验证，不切换"), ("update", "构建并切换 CLI 和服务")]:
-        cmd = commands.add_parser(name, help=help_text)
-        cmd.add_argument("version", nargs="?", help="版本号（如 0.1.19）或标签（如 custom/v0.1.19-0）")
-        cmd.add_argument("--from", dest="from_repo", help="从本地 Git 仓库当前 HEAD 构建（调试用）")
-        cmd.add_argument("--verify", action="store_true", help="在本地重新运行检查和定制测试")
-    gc_cmd = commands.add_parser("gc", help="清理 builds/ 中的旧构建（保留当前、回滚和最近 2 个）")
-    gc_cmd.add_argument("--dry-run", action="store_true", help="仅预览将删除的目录")
-    commands.add_parser("rollback", help="尝试切回上次保存的版本，保留 T3 数据库兼容性检查")
-    commands.add_parser("official", help="切换到相同基础版本的官方 CLI 和服务")
+    commands.add_parser("status", help="查看 script / server / desktop 官方 vs 自定义状态")
+
+    setup_cmd = commands.add_parser("setup", help="切换到最新自定义（server 和/或 desktop）")
+    setup_cmd.add_argument("target", nargs="?", choices=("server", "desktop"), help="不指定则同时设置")
+    setup_cmd.add_argument("--restart", action="store_true", help="桌面版运行中时自动退出并重开")
+
+    update_cmd = commands.add_parser("update", help="将当前已启用的自定义组件更新到最新版本")
+    update_cmd.add_argument("version", nargs="?", help="版本号或 custom/v* 标签")
+    update_cmd.add_argument("--from", dest="from_repo", help="从本地 Git 仓库 HEAD 构建")
+    update_cmd.add_argument("--verify", action="store_true", help="本机重新运行检查和定制测试")
+    update_cmd.add_argument(
+        "--build-only",
+        action="store_true",
+        help="仅构建到缓存，不切换 server/desktop（不要求系统终端）",
+    )
+
+    official_cmd = commands.add_parser("official", help="切回官方 server 和/或 desktop 内置前端")
+    official_cmd.add_argument("target", nargs="?", choices=("server", "desktop"))
+    official_cmd.add_argument("--restart", action="store_true")
+
+    gc_cmd = commands.add_parser("gc", help="清理旧构建与临时目录")
+    gc_cmd.add_argument("--dry-run", action="store_true")
+
+    uninstall_parser = commands.add_parser("uninstall", help="恢复官方并卸载 t3-custom")
+    uninstall_parser.add_argument("--restart", action="store_true")
+
     args = parser.parse_args()
     os.umask(0o077)
     require(sys.platform == "darwin" and os.uname().machine == "arm64", "当前支持 Apple Silicon macOS")
-    for directory in (ROOT, TOOLS, BUILDS, ROOT / "history"):
+    for directory in (ROOT, TOOLS, BUILDS):
         directory.mkdir(exist_ok=True, parents=True)
     os.environ["GIT_TERMINAL_PROMPT"] = "0"
     for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
@@ -937,37 +1528,58 @@ def main():
         )
     if args.action == "status":
         return status()
+    needs_service_terminal = False
+    if args.action == "setup" and args.target != "desktop":
+        if args.restart and args.target == "server":
+            raise RuntimeError("--restart 仅适用于 desktop（setup desktop 或无参数）")
+        needs_service_terminal = True
+    elif args.action == "official" and args.target != "desktop":
+        if args.restart and args.target == "server":
+            raise RuntimeError("--restart 仅适用于 desktop（official desktop 或无参数）")
+        needs_service_terminal = True
+    elif args.action == "update" and not args.build_only:
+        old = active()
+        if old and is_custom_build_version(old):
+            needs_service_terminal = True
+        elif args.from_repo or args.verify or args.version:
+            needs_service_terminal = True
+    elif args.action == "uninstall":
+        old = active()
+        if old and is_custom_build_version(old):
+            needs_service_terminal = True
+    if needs_service_terminal:
+        require(
+            not os.getenv("T3_BOOT_SERVICE_UNIT") and not os.getenv("T3_SERVICE_LAUNCHER_CONTEXT"),
+            "请在 macOS 系统终端运行，避免被服务重启中断",
+        )
     with (ROOT / "lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("另一个 t3-custom 任务正在运行") from None
-        if args.action == "install":
-            return install()
-        if args.action == "self-update":
-            return self_update()
         if args.action == "gc":
             return gc(dry_run=args.dry_run)
-        if args.action == "prepare":
-            prepare(args.version, from_repo=args.from_repo, do_verify=args.verify)
-            return
-        require(
-            not os.getenv("T3_BOOT_SERVICE_UNIT") and not os.getenv("T3_SERVICE_LAUNCHER_CONTEXT"),
-            "请在 macOS 系统终端运行，避免被服务重启中断",
-        )
-        old = active()
-        if args.action == "uninstall":
-            return uninstall(old)
+        if args.action == "setup":
+            if args.target == "server":
+                return setup_server()
+            if args.target == "desktop":
+                return setup_desktop(restart=args.restart)
+            return setup_all(restart=args.restart)
+        if args.action == "update":
+            return run_update(
+                args.version,
+                from_repo=args.from_repo,
+                do_verify=args.verify,
+                build_only=args.build_only,
+            )
         if args.action == "official":
-            source = official(old.split("+")[0] if old else latest_upstream())
-        elif args.action == "rollback":
-            v = previous()
-            require(v, "没有与当前服务匹配的回滚记录")
-            source = verify(BUILDS / v, v)
-        else:
-            source = prepare(args.version, from_repo=args.from_repo, do_verify=args.verify)
-            require(not old or numbers(source.name) >= numbers(old), "目标低于当前版本，请改用 rollback")
-        activate(source, old, rollback=args.action == "rollback")
+            if args.target == "server":
+                return official_server()
+            if args.target == "desktop":
+                return official_desktop(restart=args.restart)
+            return official_all(restart=args.restart)
+        if args.action == "uninstall":
+            return uninstall_cmd(restart=args.restart)
 
 
 if __name__ == "__main__":
