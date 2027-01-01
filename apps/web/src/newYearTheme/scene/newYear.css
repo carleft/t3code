@@ -151,6 +151,30 @@ html[data-theme-id^="new-year-"] [data-chat-composer-surface] {
   border: 1px solid var(--new-year-composer-border);
 }
 
+/* T3's context strip under the composer sits right on the picture: no glass bar, and its labels
+ * and icons take the scene's subline tone with the same soft halo as the lines under the headline. */
+html[data-theme-id^="new-year-"] [data-slot="composer-context-strip"] {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  color: var(--new-year-subline);
+  filter: drop-shadow(0 0 1.5px var(--new-year-glow)) drop-shadow(0 0 4px var(--new-year-glow))
+    drop-shadow(0 0 8px var(--new-year-glow));
+
+  & :is(button, [data-composer-context-control]) {
+    color: var(--new-year-subline);
+  }
+  &
+    :is(button, [data-composer-context-control]):is(
+      :hover,
+      :focus-visible,
+      [aria-expanded="true"],
+      [data-pressed]
+    ) {
+    color: var(--new-year-subline-bright);
+  }
+}
+
 html[data-theme-id^="new-year-"] [data-app-sidebar] {
   /* The right panel's line. `index.css` outranks this rule in the dark looks. */
   border-color: var(--contrast-border) !important;
