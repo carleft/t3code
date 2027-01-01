@@ -104,23 +104,17 @@ html[data-theme-id^="new-year-"] [data-new-year-stage] {
   }
 }
 
-/* The chat's own fade under the composer is a block of one color, which no part of the scene has.
- * Here the messages themselves fade out, so the ground shows there as it does beside them. They are
- * gone from the top of the row under the composer (2.75rem from the bottom) and whole again below
- * the top of the lowest card, so the change is always behind the card. */
-html[data-theme-id^="new-year-"] [data-new-year-stage] {
-  & [data-composer-backdrop-fade] {
-    display: none;
-  }
-  &
-    div:has(+ [data-chat-composer-overlay] > [data-composer-backdrop-fade])
-    [data-assistant-citation-viewport] {
-    mask-image: linear-gradient(
-      to top,
-      transparent calc(env(safe-area-inset-bottom) + 2.75rem),
-      #000 calc(env(safe-area-inset-bottom) + 3.75rem)
-    );
-  }
+/* Over a thread the transparent row under the composer sits on the timeline, so the messages fade
+ * out behind it: gone from the bottom up to the top of that row (3.25rem: the 2rem strip and the
+ * 1.25rem / 1rem safe-area gap below it) and whole again 1rem above it, behind the composer card. */
+html[data-theme-id^="new-year-"]
+  [data-new-year-stage="chat"]:has([data-slot="composer-context-strip"])
+  [data-assistant-citation-viewport="true"] {
+  mask-image: linear-gradient(
+    to top,
+    transparent calc(env(safe-area-inset-bottom) + 3.25rem),
+    #000 calc(env(safe-area-inset-bottom) + 4.25rem)
+  );
 }
 
 html[data-theme-id^="new-year-"] [data-new-year-stage="hero"] {
@@ -149,12 +143,11 @@ html[data-theme-id^="new-year-"] [data-chat-composer-surface] {
   border: 1px solid var(--new-year-composer-border);
 }
 
-/* The context strip under the hero composer sits right on the picture: no glass bar, and its
- * labels and icons take the scene's subline tone with the same soft halo as the lines under the
- * headline. Only the hero — over a thread the strip covers scrolling messages, so it keeps T3's
- * glass there. Status colours (e.g. the "choose a repository" warning) and locked, non-clickable
- * labels stay as T3 renders them. */
-html[data-theme-id^="new-year-"] [data-new-year-stage="hero"] [data-slot="composer-context-strip"] {
+/* The context strip under the composer sits right on the picture: no glass bar, and its labels and
+ * icons take the scene's subline tone with the same soft halo as the lines under the headline.
+ * Status colours (e.g. the "choose a repository" warning) and locked, non-clickable labels stay as
+ * T3 renders them. */
+html[data-theme-id^="new-year-"] [data-new-year-stage] [data-slot="composer-context-strip"] {
   --new-year-strip-active: var(--new-year-subline-bright);
   background: transparent;
   -webkit-backdrop-filter: none;
@@ -181,7 +174,7 @@ html[data-theme-id^="new-year-"] [data-new-year-stage="hero"] [data-slot="compos
 }
 /* Dusk dark's hover pill (#485284) leaves the original #ffb592 at 4.36:1 for these small labels. */
 html[data-theme-id="new-year-dusk-dark"]
-  [data-new-year-stage="hero"]
+  [data-new-year-stage]
   [data-slot="composer-context-strip"] {
   --new-year-strip-active: #ffc2a4;
 }
