@@ -24,6 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/carleft/t3code/t3-custom/custom/ins
 - **内置 T3 Connect 公共配置**：构建时从 `.env.example` 白名单提取 4 个生产公共配置项（`T3CODE_CLERK_PUBLISHABLE_KEY`、`T3CODE_CLERK_JWT_TEMPLATE`、`T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`、`T3CODE_RELAY_URL`）。
 - **固定 Apple Development 签名**：用固定身份重签 `t3`（identifier `dev.local.t3-custom`），重建升级后 macOS 辅助功能（TCC）授权继续有效。默认使用 `security find-identity -v -p codesigning` 中唯一的 `Apple Development:` 证书，也可用环境变量 `T3_CUSTOM_CODESIGN_IDENTITY` 或 `~/.local/share/t3-custom/codesign-identity` 指定。
 - **自动跟随官方正式版**：每 2 小时检查一次上游新正式版，自动合并、跑检查测试并打标签；遇到冲突绝不推送或打假标签，只发 Issue 通知你。
+- **节日主题皮肤（New Year · Night Train / Dusk）**：从 [krl-gr/upcomputer](https://github.com/krl-gr/upcomputer) 仓库的 `newYearTheme` 移植而来（MIT，固定源提交 `654b614ba576930413c4f5c1fb67689e1e9fce93`），在 **设置 → 外观 → 界面 → New Year theme** 开启/关闭，不改动常规主题；未包含 Up.computer 品牌与其它功能，许可与署名见 [`apps/web/src/newYearTheme/SOURCES.md`](../apps/web/src/newYearTheme/SOURCES.md)。
 
 ## 所有命令速查
 
