@@ -16,32 +16,11 @@ html:not([data-theme-id^="new-year-"]) .new-year-scene {
   display: none;
 }
 
-/* Fades the scene behind an open chat. The sides stay a little clearer than the text column. */
-.new-year-veil {
-  background: var(--background);
-  opacity: 0;
-  transition: opacity 0.5s ease;
-  mask-image: linear-gradient(90deg, rgb(0 0 0 / 84%), #000 19%, #000 81%, rgb(0 0 0 / 84%));
-}
-.new-year-noise,
+/* Only the hero headline sits on a shade; over a chat the picture stays clean. */
 .new-year-shade {
-  transition: opacity 0.5s ease;
+  background: none;
 }
-.new-year-noise {
-  opacity: 0;
-}
-.new-year-scene[data-view="chat"] {
-  & .new-year-veil {
-    opacity: var(--new-year-veil);
-  }
-  & .new-year-noise {
-    opacity: var(--new-year-noise);
-  }
-  & .new-year-shade {
-    opacity: 0;
-  }
-}
-.new-year-shade {
+.new-year-scene[data-view="hero"] .new-year-shade {
   background: var(--new-year-shade, none);
 }
 
@@ -182,24 +161,26 @@ html[data-theme-id="new-year-dusk-dark"]
 html[data-theme-id^="new-year-"] [data-app-sidebar] {
   /* The right panel's line. `index.css` outranks this rule in the dark looks. */
   border-color: var(--contrast-border) !important;
-
-  & [data-slot="sidebar-inner"] {
-    background-image:
-      linear-gradient(var(--new-year-sidebar-tint) 0 0), var(--new-year-sidebar-image, none);
-    background-position:
-      0 0,
-      var(--new-year-scene-position, 0 0);
-    background-repeat: no-repeat;
-    background-size:
-      auto,
-      var(--new-year-scene-size, cover) auto;
-  }
+}
+/* The narrow web sidebar keeps its picture on the mobile popup's panel instead of `sidebar-inner`. */
+html[data-theme-id^="new-year-"]
+  :where(
+    [data-app-sidebar] [data-slot="sidebar-inner"],
+    [data-mobile="true"][data-sidebar="sidebar"] > [data-app-sidebar]
+  ) {
+  background-image:
+    linear-gradient(var(--new-year-sidebar-tint) 0 0), var(--new-year-sidebar-image, none);
+  background-position:
+    0 0,
+    var(--new-year-scene-position, 0 0);
+  background-repeat: no-repeat;
+  background-size:
+    auto,
+    var(--new-year-scene-size, cover) auto;
 }
 
 html[data-theme-id="new-year-dusk-light"] {
   --new-year-glow: rgb(240 246 255 / 90%);
-  --new-year-veil: 0.92;
-  --new-year-noise: 1;
   --new-year-headline: #12244b;
   --new-year-subline: #24386a;
   --new-year-subline-bright: #a8330f;
@@ -211,12 +192,13 @@ html[data-theme-id="new-year-dusk-light"] {
   --new-year-placeholder: #56658b;
   --new-year-send: #dd6242;
   --new-year-on-send: #ffffff;
-  --new-year-sidebar-tint: rgb(232 241 253 / 70%);
+  --new-year-sidebar-tint: rgb(232 241 253 / 64%);
+  --new-year-panel-glass: rgb(246 250 255 / 68%);
+  --new-year-drawer-glass: color-mix(in srgb, var(--terminal-background) 74%, transparent);
+  --new-year-chat-veil: 0.76;
 }
 html[data-theme-id="new-year-night-train-light"] {
   --new-year-glow: rgb(238 243 255 / 90%);
-  --new-year-veil: 0.92;
-  --new-year-noise: 1;
   --new-year-headline: #142349;
   --new-year-subline: #263a6b;
   --new-year-subline-bright: #a8330f;
@@ -229,12 +211,13 @@ html[data-theme-id="new-year-night-train-light"] {
   --new-year-placeholder: #56658c;
   --new-year-send: #e8694a;
   --new-year-on-send: #ffffff;
-  --new-year-sidebar-tint: rgb(226 233 250 / 70%);
+  --new-year-sidebar-tint: rgb(226 233 250 / 64%);
+  --new-year-panel-glass: rgb(244 247 255 / 70%);
+  --new-year-drawer-glass: color-mix(in srgb, var(--terminal-background) 74%, transparent);
+  --new-year-chat-veil: 0.76;
 }
 html[data-theme-id="new-year-dusk-dark"] {
   --new-year-glow: rgb(38 40 92 / 90%);
-  --new-year-veil: 0.84;
-  --new-year-noise: 0.2;
   --new-year-headline: #fdfbff;
   --new-year-headline-shadow: 0 1px 14px rgb(16 24 66 / 38%);
   --new-year-subline: #fffdff;
@@ -255,12 +238,13 @@ html[data-theme-id="new-year-dusk-dark"] {
   --new-year-placeholder: #d0d0f4;
   --new-year-send: #ffb592;
   --new-year-on-send: #451a0c;
-  --new-year-sidebar-tint: rgb(40 50 98 / 74%);
+  --new-year-sidebar-tint: rgb(40 50 98 / 62%);
+  --new-year-panel-glass: rgb(46 54 104 / 62%);
+  --new-year-drawer-glass: color-mix(in srgb, var(--terminal-background) 70%, transparent);
+  --new-year-chat-veil: 0.7;
 }
 html[data-theme-id="new-year-night-train-dark"] {
   --new-year-glow: rgb(12 18 52 / 90%);
-  --new-year-veil: 0.82;
-  --new-year-noise: 0.2;
   --new-year-headline: #f8faff;
   --new-year-headline-shadow: 0 1px 14px rgb(8 12 42 / 55%);
   --new-year-subline: #e9eeff;
@@ -273,7 +257,10 @@ html[data-theme-id="new-year-night-train-dark"] {
   --new-year-placeholder: #b5c1ea;
   --new-year-send: #ffae66;
   --new-year-on-send: #3b1c06;
-  --new-year-sidebar-tint: rgb(13 20 52 / 60%);
+  --new-year-sidebar-tint: rgb(13 20 52 / 56%);
+  --new-year-panel-glass: rgb(16 24 60 / 60%);
+  --new-year-drawer-glass: color-mix(in srgb, var(--terminal-background) 68%, transparent);
+  --new-year-chat-veil: 0.66;
 }
 
 /* The picture is darker than the canvas the muted text is made for. */
@@ -307,4 +294,221 @@ html:is([data-theme-id="new-year-dusk-dark"], [data-theme-id="new-year-night-tra
 }
 html:is([data-theme-id="new-year-dusk-light"], [data-theme-id="new-year-night-train-light"]) {
   --success-foreground: #0c6a4a;
+}
+
+/* Frosted sidebar, panel, sheet and terminal drawer. Each exposed surface blurs the scene once
+ * (the right-panel terminal shares the panel shell's single blur pass). */
+@media (forced-colors: none) {
+  html[data-theme-id^="new-year-"]
+    [data-new-year-stage]
+    [data-workspace-area="panel"][data-preview-panel-mode="inline"] {
+    background-color: transparent;
+    isolation: isolate;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-color: var(--new-year-composer);
+    }
+  }
+
+  html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+    [data-right-panel-sheet] {
+    background-color: var(--new-year-composer);
+  }
+
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    /* Live frosted glass over the full-viewport moving scene, only while a scene is visible. */
+    html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+      [data-app-sidebar]
+      [data-slot="sidebar-inner"] {
+      background-color: var(--new-year-sidebar-tint);
+      background-image: none;
+      -webkit-backdrop-filter: blur(16px) saturate(1.18);
+      backdrop-filter: blur(16px) saturate(1.18);
+    }
+
+    html[data-theme-id^="new-year-"]
+      [data-new-year-stage]
+      [data-workspace-area="panel"][data-preview-panel-mode="inline"]::before {
+      background-color: var(--new-year-panel-glass);
+      -webkit-backdrop-filter: blur(18px) saturate(1.22);
+      backdrop-filter: blur(18px) saturate(1.22);
+    }
+
+    html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+      [data-right-panel-sheet] {
+      background-color: var(--new-year-panel-glass);
+      -webkit-backdrop-filter: blur(18px) saturate(1.22);
+      backdrop-filter: blur(18px) saturate(1.22);
+    }
+
+    html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+      [data-slot="sheet-backdrop"]:has(+ * > [data-right-panel-sheet]) {
+      background-color: color-mix(in srgb, var(--background) 24%, transparent);
+      -webkit-backdrop-filter: blur(2px);
+      backdrop-filter: blur(2px);
+    }
+
+    html[data-theme-id^="new-year-"]
+      [data-new-year-stage]
+      [data-thread-terminal-drawer][data-terminal-owner="drawer"] {
+      --new-year-terminal-transparent: 1;
+      background-color: var(--new-year-drawer-glass);
+      -webkit-backdrop-filter: blur(16px) saturate(1.18);
+      backdrop-filter: blur(16px) saturate(1.18);
+    }
+
+    html[data-theme-id^="new-year-"]
+      [data-new-year-stage]
+      [data-thread-terminal-drawer][data-terminal-owner="drawer"]
+      [data-terminal-backing] {
+      background-color: transparent;
+    }
+
+    /* Right-panel terminal shares the panel shell's single blur pass (no stacked blur or tint). */
+    html[data-theme-id^="new-year-"]
+      [data-new-year-stage]
+      [data-workspace-area="panel"][data-preview-panel-mode="inline"]
+      [data-right-panel-surface-content]
+      [data-thread-terminal-drawer][data-terminal-owner="right-panel"],
+    html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+      [data-right-panel-sheet]
+      [data-workspace-area="panel"][data-preview-panel-mode="sheet"]
+      [data-right-panel-surface-content]
+      [data-thread-terminal-drawer][data-terminal-owner="right-panel"] {
+      --new-year-terminal-transparent: 1;
+      background-color: transparent;
+    }
+    html[data-theme-id^="new-year-"]
+      [data-new-year-stage]
+      [data-workspace-area="panel"][data-preview-panel-mode="inline"]
+      [data-right-panel-surface-content]
+      [data-thread-terminal-drawer][data-terminal-owner="right-panel"]
+      [data-terminal-backing],
+    html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+      [data-right-panel-sheet]
+      [data-workspace-area="panel"][data-preview-panel-mode="sheet"]
+      [data-right-panel-surface-content]
+      [data-thread-terminal-drawer][data-terminal-owner="right-panel"]
+      [data-terminal-backing] {
+      background-color: transparent;
+    }
+  }
+
+  /* A collapsed shell has nothing to show; a maximized panel would blur the whole window, so it
+   * lays the preblurred scene JPEG behind the tint instead. */
+  html[data-theme-id^="new-year-"]
+    [data-new-year-stage]
+    [data-workspace-area="panel"][data-preview-panel-mode="inline"]:is(
+      [data-workspace-unavailable="true"],
+      [data-preview-panel-maximized="true"]
+    )::before {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  html[data-theme-id^="new-year-"]
+    [data-new-year-stage]
+    [data-workspace-area="panel"][data-preview-panel-mode="inline"][data-preview-panel-maximized="true"]::before {
+    background-color: var(--new-year-panel-glass);
+    background-image:
+      linear-gradient(var(--new-year-panel-glass) 0 0), var(--new-year-sidebar-image, none);
+    background-position:
+      0 0,
+      var(--new-year-scene-position, 0 0);
+    background-repeat: no-repeat;
+    background-size:
+      auto,
+      var(--new-year-scene-size, cover) auto;
+    background-attachment: scroll, fixed;
+  }
+
+  html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+    [data-right-panel-sheet]
+    [data-workspace-area="panel"][data-preview-panel-mode="sheet"] {
+    background-color: transparent;
+  }
+
+  /* Below the "panel surface content" host, let terminals, diffs and file previews share the
+   * panel's single frosted glass surface; embedded web/media canvases keep their own rendering. */
+  html[data-theme-id^="new-year-"]
+    [data-new-year-stage]
+    [data-workspace-area="panel"][data-preview-panel-mode="inline"]
+    [data-right-panel-surface-content],
+  html[data-theme-id^="new-year-"]:has(.new-year-scene[data-view]:not([hidden]))
+    [data-right-panel-sheet]
+    [data-workspace-area="panel"][data-preview-panel-mode="sheet"]
+    [data-right-panel-surface-content] {
+    & > [data-preview-panel-mode="embedded"],
+    & [data-panel-chrome] > [data-surface-subheader],
+    & [data-file-browser-panel] > [data-surface-subheader],
+    & [data-preview-view][data-preview-empty] form[data-surface-subheader],
+    & [data-panel-chrome],
+    & [data-file-browser-panel],
+    & [data-preview-view][data-preview-empty],
+    & [data-file-preview-body] {
+      background-color: transparent;
+    }
+    & .diff-render-surface,
+    & diffs-container {
+      --code-background: transparent;
+      --diffs-header-bg: color-mix(in srgb, var(--new-year-composer) 92%, transparent);
+      --diffs-separator-bg: color-mix(in srgb, var(--code-foreground) 8%, transparent);
+      --diffs-separator-fg: color-mix(in srgb, var(--code-foreground) 72%, transparent);
+      --diffs-selected-line-bg: color-mix(in srgb, var(--diffs-modified-base) 16%, transparent);
+      --diffs-selected-gutter-bg: color-mix(in srgb, var(--diffs-modified-base) 12%, transparent);
+      --diffs-bg: transparent !important;
+      --diffs-light-bg: transparent !important;
+      --diffs-dark-bg: transparent !important;
+      background-color: transparent !important;
+    }
+  }
+
+  /* A soft veil sits behind the chat column only, keeping the live scene vibrant behind the
+   * frosted right panel and bottom terminal drawer. */
+  html[data-theme-id^="new-year-"]
+    [data-new-year-stage="chat"]
+    > .bg-background
+    > [data-chat-column]
+    :is([data-chat-header], [data-workspace-area="conversation"]) {
+    position: relative;
+    isolation: isolate;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-color: color-mix(
+        in srgb,
+        var(--background) calc(var(--new-year-chat-veil) * 100%),
+        transparent
+      );
+      -webkit-mask-image: linear-gradient(
+        90deg,
+        rgb(0 0 0 / 76%),
+        #000 16%,
+        #000 84%,
+        rgb(0 0 0 / 76%)
+      );
+      mask-image: linear-gradient(90deg, rgb(0 0 0 / 76%), #000 16%, #000 84%, rgb(0 0 0 / 76%));
+    }
+  }
+}
+
+/* Forced colors: no picture, no sidebar JPEG and no halo. */
+@media (forced-colors: active) {
+  html[data-theme-id^="new-year-"] .new-year-scene {
+    display: none;
+  }
+  html[data-theme-id^="new-year-"] [data-app-sidebar] [data-slot="sidebar-inner"],
+  html[data-theme-id^="new-year-"]
+    [data-mobile="true"][data-sidebar="sidebar"]
+    > [data-app-sidebar] {
+    background-image: none;
+  }
 }

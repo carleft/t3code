@@ -25,7 +25,6 @@ const COLORS: Record<"light" | "dark", GradientStops> = {
 };
 
 export interface TrainSmoke {
-  readonly canvas: HTMLCanvasElement;
   /** `t` is the smoke's own clock, `lean` how fast the air streams past the train. */
   readonly draw: (t: number, lean: number) => void;
   readonly moveTo: (trainX: number) => void;
@@ -44,7 +43,6 @@ export function addTrainSmoke(space: HTMLElement, appearance: "light" | "dark"):
     offset: random() - 0.5,
   }));
   return {
-    canvas,
     draw: (t, lean) => {
       context.clearRect(0, 0, WIDTH, HEIGHT);
       for (const { start, opacity, offset } of puffs) {

@@ -23,31 +23,37 @@
   [data-merge-conflict-actions],
   [data-no-newline]
 )[data-selected-line] {
-  --diffs-line-bg: light-dark(
-    color-mix(
-      in lab,
-      var(--code-background) 88%,
-      color-mix(in srgb, var(--code-background) 50%, var(--diffs-modified-base))
-    ),
-    color-mix(
-      in lab,
-      var(--code-background) 80%,
-      color-mix(in srgb, var(--code-background) 70%, var(--diffs-modified-base))
+  --diffs-line-bg: var(
+    --diffs-selected-line-bg,
+    light-dark(
+      color-mix(
+        in lab,
+        var(--code-background) 88%,
+        color-mix(in srgb, var(--code-background) 50%, var(--diffs-modified-base))
+      ),
+      color-mix(
+        in lab,
+        var(--code-background) 80%,
+        color-mix(in srgb, var(--code-background) 70%, var(--diffs-modified-base))
+      )
     )
   ) !important;
 }
 
 :is([data-gutter-buffer], [data-column-number])[data-selected-line] {
-  --diffs-line-bg: light-dark(
-    color-mix(
-      in lab,
-      var(--code-background) 91%,
-      color-mix(in srgb, var(--code-background) 35%, var(--diffs-modified-base))
-    ),
-    color-mix(
-      in lab,
-      var(--code-background) 85%,
-      color-mix(in srgb, var(--code-background) 60%, var(--diffs-modified-base))
+  --diffs-line-bg: var(
+    --diffs-selected-gutter-bg,
+    light-dark(
+      color-mix(
+        in lab,
+        var(--code-background) 91%,
+        color-mix(in srgb, var(--code-background) 35%, var(--diffs-modified-base))
+      ),
+      color-mix(
+        in lab,
+        var(--code-background) 85%,
+        color-mix(in srgb, var(--code-background) 60%, var(--diffs-modified-base))
+      )
     )
   ) !important;
 }
@@ -83,7 +89,7 @@
   position: sticky !important;
   top: 0;
   z-index: 4;
-  background-color: var(--code-background) !important;
+  background-color: var(--diffs-header-bg, var(--code-background)) !important;
   border-bottom-color: transparent !important;
   align-items: center !important;
   font-family: var(--font-sans) !important;
@@ -100,7 +106,7 @@
 [data-diffs-header]:hover {
   /* A native scrollbar gutter cannot be painted by descendants. Use an inset edge cue instead
      of a full-width band that would look accidentally clipped at the gutter. */
-  background-color: var(--code-background) !important;
+  background-color: var(--diffs-header-bg, var(--code-background)) !important;
   box-shadow: inset 3px 0 color-mix(in srgb, var(--code-foreground) 24%, transparent);
 }
 
@@ -111,18 +117,27 @@
   /* Exact and margin-free: the virtualizer places rows from hunkSeparatorHeight below. */
   height: 24px !important;
   margin-block: 0 !important;
-  --diffs-bg-separator: color-mix(in srgb, var(--code-background) 97%, var(--code-foreground));
+  --diffs-bg-separator: var(
+    --diffs-separator-bg,
+    color-mix(in srgb, var(--code-background) 97%, var(--code-foreground))
+  );
 }
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"]) [data-separator-content] {
-  color: color-mix(in srgb, var(--code-foreground) 50%, var(--code-background)) !important;
+  color: var(
+    --diffs-separator-fg,
+    color-mix(in srgb, var(--code-foreground) 50%, var(--code-background))
+  ) !important;
   font-family: var(--font-sans) !important;
   font-size: 11px !important;
   text-decoration: none !important;
 }
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"]) [data-expand-button] {
-  color: color-mix(in srgb, var(--code-foreground) 50%, var(--code-background)) !important;
+  color: var(
+    --diffs-separator-fg,
+    color-mix(in srgb, var(--code-foreground) 50%, var(--code-background))
+  ) !important;
 }
 
 :is([data-separator="line-info"], [data-separator="line-info-basic"])[data-expand-index]

@@ -357,6 +357,7 @@ describe("GhosttyTerminalCore snapshots", () => {
       overline: true,
       underline: true,
       selected: false,
+      usesDefaultBackground: false,
     });
     expect(cells.slice(1, 5).map(({ text, wide }) => ({ text, wide }))).toEqual([
       { text: "界", wide: 0 },
@@ -416,6 +417,7 @@ describe("GhosttyTerminalCore snapshots", () => {
       overline: false,
       underline: false,
       selected: false,
+      usesDefaultBackground: true,
     });
     expect(mixed!.cells.slice(0, 4).map(({ text, wide }) => ({ text, wide }))).toEqual([
       { text: "R", wide: 0 },
@@ -557,6 +559,11 @@ describe("GhosttyTerminalCore snapshots", () => {
     const programBackground = { r: 68, g: 85, b: 102 };
     const explicitBackground = { r: 9, g: 8, b: 7 };
     core.write("\x1b]10;rgb:11/22/33\x07\x1b]11;rgb:44/55/66\x07");
+    const provenance = () =>
+      core
+        .snapshot()
+        .rowData[0]!.cells.slice(0, 3)
+        .map(({ usesDefaultBackground }) => usesDefaultBackground);
     expect(colors()).toEqual({
       background: programBackground,
       cells: [
@@ -565,6 +572,7 @@ describe("GhosttyTerminalCore snapshots", () => {
         { foreground: programForeground, background: explicitBackground },
       ],
     });
+    expect(provenance()).toEqual([false, true, false]);
 
     core.write("\x1b]110\x07\x1b]111\x07");
     expect(colors()).toEqual({
@@ -575,6 +583,25 @@ describe("GhosttyTerminalCore snapshots", () => {
         { foreground: theme.foreground, background: explicitBackground },
       ],
     });
+    expect(provenance()).toEqual([false, true, false]);
+  });
+
+  it("tracks default background provenance across styled, inverse, erase and reset cells", async () => {
+    const core = await createCore();
+    core.write(
+      "D\x1b[38;2;10;11;12mF\x1b[48;2;0;0;0mB\x1b[7mI\x1b[0mE\x1b[49mR\x1b[48;2;9;8;7mC\x1b[mX",
+    );
+    const cells = core.snapshot().rowData[0]!.cells;
+    expect(cells.slice(0, 8).map((cell) => [cell.text, cell.usesDefaultBackground])).toEqual([
+      ["D", true],
+      ["F", true],
+      ["B", false],
+      ["I", false],
+      ["E", true],
+      ["R", true],
+      ["C", false],
+      ["X", true],
+    ]);
   });
 
   it("preserves Unicode and split ANSI parser state across batched renderer reads", async () => {

@@ -352,23 +352,27 @@ function terminalFontOptions(family: string, size: number): { family?: string; s
 }
 
 export function terminalThemeFromApp(mountElement?: HTMLElement | null): GhosttyTheme {
+  const ownerDocument = mountElement?.ownerDocument ?? document;
+  const ownerView = ownerDocument.defaultView;
   const drawerSurface =
     mountElement?.closest("[data-thread-terminal-drawer]") ??
-    document.querySelector("[data-thread-terminal-drawer]") ??
-    document.body;
-  const drawerStyles = getComputedStyle(drawerSurface);
-  const themeStyles = mountElement ? getComputedStyle(mountElement) : drawerStyles;
+    ownerDocument.querySelector("[data-thread-terminal-drawer]") ??
+    ownerDocument.body;
+  const readStyle = (element: Element) =>
+    ownerView ? ownerView.getComputedStyle(element) : getComputedStyle(element);
+  const drawerStyles = readStyle(drawerSurface);
+  const themeStyles = mountElement ? readStyle(mountElement) : drawerStyles;
   const colorScheme = themeStyles.colorScheme;
   const isDark =
     colorScheme === "dark"
       ? true
       : colorScheme === "light"
         ? false
-        : document.documentElement.classList.contains("dark");
+        : ownerDocument.documentElement.classList.contains("dark");
   const fallbackBackground = isDark ? "rgb(14, 18, 24)" : "rgb(255, 255, 255)";
   const fallbackForeground = isDark ? "rgb(237, 241, 247)" : "rgb(28, 33, 41)";
-  const bodyStyles = getComputedStyle(document.body);
-  const rootThemeStyles = getComputedStyle(document.documentElement);
+  const bodyStyles = readStyle(ownerDocument.body);
+  const rootThemeStyles = readStyle(ownerDocument.documentElement);
   const background = normalizeComputedColor(
     drawerStyles.backgroundColor,
     normalizeComputedColor(bodyStyles.backgroundColor, fallbackBackground),
@@ -397,6 +401,10 @@ export function terminalThemeFromApp(mountElement?: HTMLElement | null): Ghostty
     "--terminal-selection-background",
     isDark ? "rgba(180, 203, 255, 0.25)" : "rgba(37, 63, 99, 0.2)",
   );
+  const transparentBackground =
+    mountElement !== null &&
+    mountElement !== undefined &&
+    themeStyles.getPropertyValue("--new-year-terminal-transparent").trim() === "1";
   return {
     background: parseTerminalColor(
       terminalBackground,
@@ -412,6 +420,7 @@ export function terminalThemeFromApp(mountElement?: HTMLElement | null): Ghostty
     ),
     palette: TERMINAL_PALETTES[isDark ? "dark" : "light"],
     selectionBackground: terminalSelection,
+    ...(transparentBackground ? { transparentBackground: true } : {}),
   };
 }
 
@@ -799,6 +808,7 @@ function TerminalSessionViewport({
       const setupFont = terminalFontRef.current;
       const terminalOptions = withLiveVisibility(visibleRef, {
         host: webGhosttyHost,
+        allowTransparency: mount.closest("[data-terminal-owner]") !== null,
         theme: terminalThemeFromApp(mount),
         font: terminalFontOptions(setupFont.family, setupFont.size),
         onData: (data) => handleData(data),
@@ -1298,16 +1308,52 @@ function TerminalSessionViewport({
         void sendTerminalInput(data, readMessages()(msg("Terminal write failed")));
       }
 
-      const themeObserver = new MutationObserver(() => {
+      const ownerDocument = mount.ownerDocument;
+      let observedScene: Element | null = null;
+      const observeScene = () => {
+        const scene = ownerDocument.querySelector(".new-year-scene");
+        if (scene === observedScene) return;
+        observedScene = scene;
+        if (scene) {
+          themeObserver.observe(scene, {
+            attributes: true,
+            attributeFilter: ["hidden", "data-view"],
+          });
+        }
+      };
+      const refreshTerminalTheme = () => {
+        observeScene();
         const activeTerminal = terminalRef.current;
         if (!activeTerminal) return;
         activeTerminal.setTheme(terminalThemeFromApp(containerRef.current));
+      };
+      const themeObserver = new MutationObserver(() => {
+        refreshTerminalTheme();
       });
-      themeObserver.observe(document.documentElement, {
+      themeObserver.observe(ownerDocument.documentElement, {
         attributes: true,
-        attributeFilter: ["class", "style"],
+        attributeFilter: ["class", "style", "data-theme-id"],
       });
+      const stageInset =
+        mount.closest('[data-slot="sidebar-inset"]') ??
+        (mount.closest("[data-right-panel-sheet]")
+          ? ownerDocument.querySelector('[data-slot="sidebar-inset"]')
+          : null);
+      if (stageInset) {
+        themeObserver.observe(stageInset, {
+          attributes: true,
+          attributeFilter: ["data-new-year-stage"],
+        });
+      }
+      if (mount.closest("[data-right-panel-sheet]")) {
+        observeScene();
+      }
       setupCleanups.push(() => themeObserver.disconnect());
+      const forcedColorsMedia = ownerDocument.defaultView?.matchMedia("(forced-colors: active)");
+      forcedColorsMedia?.addEventListener("change", refreshTerminalTheme);
+      setupCleanups.push(() =>
+        forcedColorsMedia?.removeEventListener("change", refreshTerminalTheme),
+      );
 
       const fitTimer = window.setTimeout(() => {
         const activeTerminal = terminalRef.current;
@@ -1458,6 +1504,7 @@ function TerminalSessionViewport({
         ref={attachContainer}
         tabIndex={-1}
         className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
+        data-terminal-backing=""
       />
       {find.open ? (
         <FindBar
@@ -2206,6 +2253,7 @@ export default function ThreadTerminalDrawer({
             "flex h-full min-h-0 bg-(--terminal-background)",
             hasTerminalSidebar && "gap-1.5",
           )}
+          data-terminal-backing=""
         >
           <div className="min-w-0 flex-1">
             <TerminalSplitPanes

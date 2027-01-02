@@ -1275,6 +1275,7 @@ const cell = (text: string): GhosttyCell => ({
   overline: false,
   underline: false,
   selected: false,
+  usesDefaultBackground: false,
 });
 
 describe("terminalLinkAtPositionWithRange", () => {

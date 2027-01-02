@@ -17,7 +17,7 @@ import type { NewYearLook } from "./scene/newYearLook";
 
 export type NewYearScene = Exclude<NewYearTheme, "off">;
 
-/** `hero` shows the scene in full; `chat` fades it behind the messages. */
+/** `hero` is the welcome screen; `chat` is an open thread (scene motion and CSS differ by view). */
 export type NewYearView = "hero" | "chat";
 
 export interface NewYearStageEntry {

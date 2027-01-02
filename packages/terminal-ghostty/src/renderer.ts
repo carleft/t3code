@@ -378,6 +378,7 @@ export function renderGhosttySnapshot(options: {
   readonly selectionBackground?: string;
   readonly hoveredLinkRange?: GhosttyCellRange | null;
   readonly originY?: number;
+  readonly transparentBackground?: boolean;
 }): void {
   const {
     context,
@@ -391,6 +392,7 @@ export function renderGhosttySnapshot(options: {
     previousCursorY,
   } = options;
   const focused = options.focused ?? true;
+  const transparent = options.transparentBackground === true;
   const selectionBackground = options.selectionBackground ?? DEFAULT_SELECTION_BACKGROUND;
   const hoveredLinkRange = options.hoveredLinkRange ?? null;
   const inHoveredLink = (row: number, column: number) =>
@@ -424,10 +426,19 @@ export function renderGhosttySnapshot(options: {
   if (forceFull) {
     context.save();
     context.resetTransform();
-    context.fillStyle = cssColor(snapshot.background);
-    context.fillRect(0, 0, context.canvas.width, context.canvas.height);
+    if (transparent) {
+      context.clearRect(0, 0, context.canvas.width, context.canvas.height);
+    } else {
+      context.fillStyle = cssColor(snapshot.background);
+      context.fillRect(0, 0, context.canvas.width, context.canvas.height);
+    }
     context.restore();
   }
+
+  const cellPaintsBackground = (cell: GhosttyCell) =>
+    transparent
+      ? !cell.usesDefaultBackground
+      : !ghosttyColorsEqual(cell.background, snapshot.background);
 
   context.textBaseline = "alphabetic";
   for (const rowIndex of rowsToDraw) {
@@ -436,29 +447,37 @@ export function renderGhosttySnapshot(options: {
     const top = rowTop(rowIndex);
     const height = rowTop(rowIndex + 1) - top;
 
-    context.fillStyle = cssColor(snapshot.background);
-    context.fillRect(0, top, rowWidth, height);
+    if (!(transparent && forceFull)) {
+      if (transparent) {
+        context.clearRect(0, top, rowWidth, height);
+      } else {
+        context.fillStyle = cssColor(snapshot.background);
+        context.fillRect(0, top, rowWidth, height);
+      }
+    }
 
     let backgroundStart = 0;
     while (backgroundStart < row.cells.length) {
       const first = row.cells[backgroundStart];
       if (!first) break;
       let backgroundEnd = backgroundStart + 1;
+      const paintsBackground = cellPaintsBackground(first);
       while (backgroundEnd < row.cells.length) {
         const next = row.cells[backgroundEnd];
         if (
           !next ||
           next.selected !== first.selected ||
-          !ghosttyColorsEqual(next.background, first.background)
+          !ghosttyColorsEqual(next.background, first.background) ||
+          cellPaintsBackground(next) !== paintsBackground
         ) {
           break;
         }
         backgroundEnd += 1;
       }
-      if (first.selected || !ghosttyColorsEqual(first.background, snapshot.background)) {
+      if (first.selected || paintsBackground) {
         const left = padding + backgroundStart * metrics.width;
         const width = (backgroundEnd - backgroundStart) * metrics.width;
-        if (!ghosttyColorsEqual(first.background, snapshot.background)) {
+        if (paintsBackground) {
           context.fillStyle = cssColor(first.background);
           context.fillRect(left, top, width, height);
         }

@@ -136,6 +136,29 @@ function terminalFontSize(size?: number): number {
   return Math.max(MIN_TERMINAL_FONT_SIZE, Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(size)));
 }
 
+function ghosttyPalettesEqual(
+  left: GhosttyTheme["palette"],
+  right: GhosttyTheme["palette"],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i];
+    const b = right[i];
+    if (a === undefined || b === undefined || !ghosttyColorsEqual(a, b)) return false;
+  }
+  return true;
+}
+
+function ghosttyThemeColorsEqual(left: GhosttyTheme, right: GhosttyTheme): boolean {
+  return (
+    ghosttyColorsEqual(left.foreground, right.foreground) &&
+    ghosttyColorsEqual(left.background, right.background) &&
+    ghosttyColorsEqual(left.cursor, right.cursor) &&
+    ghosttyPalettesEqual(left.palette, right.palette)
+  );
+}
+
 function shouldBlinkTerminalCursor(state: {
   readonly focused: boolean;
   readonly cursorBlinking: boolean;
@@ -641,6 +664,7 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onLinkActivate: (text: string, event: MouseEvent) => void;
   readonly canActivateLink?: (text: string) => boolean;
   readonly validateLink?: (text: string) => Promise<boolean>;
+  readonly allowTransparency?: boolean;
   /**
    * Reports hovered candidates once their rendered text is stable for 250 ms; null cancels.
    * `fallbackTexts` are the candidate's shorter readings in order, each used when none before it
@@ -756,6 +780,7 @@ export class GhosttyTerminalSurface {
     readonly ratio: number;
   } | null = null;
   private theme: GhosttyTheme;
+  private readonly allowTransparency: boolean;
   // App capture can hide keydowns, so only encoded presses qualify for Kitty releases.
   private readonly encodedKeyCodes = new Set<string>();
   private pasteShortcutToken = 0;
@@ -822,6 +847,7 @@ export class GhosttyTerminalSurface {
     this.host = resolveGhosttyHost(options.host);
     this.visible = options.visible ?? true;
     this.theme = options.theme;
+    this.allowTransparency = options.allowTransparency === true;
     this.fontFamily = fontFamily;
     this.requestedFontFamily = options.font?.family;
     this.fontSize = terminalFontSize(options.font?.size);
@@ -894,10 +920,13 @@ export class GhosttyTerminalSurface {
       scrollbar,
     );
 
-    const context = canvas.getContext("2d", { alpha: false });
+    const allowTransparency = options.allowTransparency === true;
+    const context = canvas.getContext("2d", { alpha: allowTransparency });
     if (!context) throw new Error("Canvas 2D is unavailable");
-    context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
-    context.fillRect(0, 0, canvas.width, canvas.height);
+    if (!(allowTransparency && options.theme.transparentBackground === true)) {
+      context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
     const stopObservingI18n = host.subscribeLabels(updateAccessibleNames);
     try {
       await updateAccessibleNames();
@@ -1002,10 +1031,16 @@ export class GhosttyTerminalSurface {
 
   setTheme(theme: GhosttyTheme): void {
     if (this.disposed) return;
+    const colorsChanged = !ghosttyThemeColorsEqual(this.theme, theme);
+    const presentationChanged =
+      this.theme.transparentBackground !== theme.transparentBackground ||
+      this.theme.selectionBackground !== theme.selectionBackground;
     this.theme = theme;
-    this.core.setTheme(theme);
-    this.forceFullRender = true;
-    this.requestRender();
+    if (colorsChanged) this.core.setTheme(theme);
+    if (colorsChanged || presentationChanged) {
+      this.forceFullRender = true;
+      this.requestRender();
+    }
   }
 
   refreshLinkActivation(): void {
@@ -2587,6 +2622,10 @@ export class GhosttyTerminalSurface {
     }
     this.updateLinkRowStability(geometryChanged);
     this.refreshHoveredLink();
+    const transparentBackground =
+      this.allowTransparency &&
+      this.theme.transparentBackground === true &&
+      ghosttyColorsEqual(this.snapshot.background, this.theme.background);
     renderGhosttySnapshot({
       context: this.context,
       snapshot: this.snapshot,
@@ -2600,6 +2639,7 @@ export class GhosttyTerminalSurface {
       previousCursorY: this.renderedCursorY,
       focused: this.focused,
       hoveredLinkRange: this.hoveredLink?.range ?? null,
+      transparentBackground,
       ...(this.theme.selectionBackground !== undefined
         ? { selectionBackground: this.theme.selectionBackground }
         : {}),

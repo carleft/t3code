@@ -118,18 +118,3 @@ export function grainTile(density: 1 | 2): string {
   grainTiles.set(density, url);
   return url;
 }
-
-let stillNoise: string | undefined;
-
-/** Fine still noise for the chat, which hides the color steps where the picture fades out. */
-export function stillNoiseTile(): string {
-  stillNoise ??= tileUrl(256, ({ data }) => {
-    const random = rng(77);
-    for (let index = 0; index < data.length; index += 4) {
-      const value = random() + random() - 1;
-      const tone = value > 0 ? 255 : 0;
-      data.set([tone, tone, tone, Math.round(Math.abs(value) * (value > 0 ? 40 : 7))], index);
-    }
-  });
-  return stillNoise;
-}

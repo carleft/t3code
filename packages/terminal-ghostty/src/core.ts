@@ -138,6 +138,7 @@ export interface GhosttyTheme {
   readonly cursor: GhosttyColor;
   readonly palette?: readonly GhosttyColor[];
   readonly selectionBackground?: string;
+  readonly transparentBackground?: boolean;
 }
 
 export interface GhosttyCell {
@@ -154,6 +155,7 @@ export interface GhosttyCell {
   /** Set by SGR 58; underlines otherwise use the foreground. */
   readonly underlineColor?: GhosttyColor;
   readonly selected: boolean;
+  readonly usesDefaultBackground: boolean;
 }
 
 export interface GhosttyRow {
@@ -1588,6 +1590,7 @@ export class GhosttyTerminalCore {
     }
     // Read the style after allocation and ABI calls, which can grow WASM memory.
     const flags = this.runtime.memoryDataView().getUint16(this.style + reader.flagsOffset, true);
+    const usesDefaultBackground = written < 4 && (flags & STYLE_FLAG.inverse) === 0;
     if ((flags & STYLE_FLAG.inverse) !== 0) {
       [foreground, background] = [background, foreground];
     }
@@ -1611,6 +1614,7 @@ export class GhosttyTerminalCore {
       underline,
       ...(underlineColor && { underlineColor }),
       selected,
+      usesDefaultBackground,
     };
   }
 
@@ -1801,6 +1805,7 @@ export class GhosttyTerminalCore {
       overline: false,
       underline: false,
       selected: false,
+      usesDefaultBackground: true,
     };
   }
 
