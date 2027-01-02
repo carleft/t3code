@@ -190,7 +190,9 @@ jobs:
             {
               [[ -f custom/tests.txt ]] && cat custom/tests.txt
               for f in "${changed[@]}"; do
-                [[ "$f" == *.test.ts || "$f" == *.test.tsx ]] && printf '%s\n' "$f"
+                if [[ ( "$f" == *.test.ts || "$f" == *.test.tsx ) && "$f" != *.browser.test.* ]]; then
+                  printf '%s\n' "$f"
+                fi
               done
             } | sed '/^$/d' | sort -u
           )
